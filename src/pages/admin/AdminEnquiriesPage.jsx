@@ -5095,6 +5095,36 @@ export default function AdminEnquiriesPage() {
                               </strong>
                             )}
                           </div>
+
+                          {/* Attached Hardware Photo / Document */}
+                          {(sm.attachmentUrl || selectedEnquiry.service_details?.attachment_url) && (
+                            <div className="info-block" style={{ gridColumn: '1 / -1' }}>
+                              <span className="info-label">Attached Photo / Document</span>
+                              <div style={{ marginTop: '6px' }}>
+                                <a
+                                  href={sm.attachmentUrl || selectedEnquiry.service_details?.attachment_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="btn-outline btn-sm"
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    padding: '5px 12px',
+                                    fontSize: '0.82rem',
+                                    color: '#0284c7',
+                                    borderColor: '#bae6fd',
+                                    background: '#f0f9ff',
+                                    borderRadius: '6px',
+                                    textDecoration: 'none',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  📎 View Attached Hardware Photo / Document ↗
+                                </a>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
                     )

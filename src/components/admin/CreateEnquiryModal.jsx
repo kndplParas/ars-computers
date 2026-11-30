@@ -1,11 +1,15 @@
-import { useState, useMemo, useCallback } from 'react'
+import { useState, useMemo, useCallback, useRef } from 'react'
 import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import DuplicateCustomerSuggestionPanel from './DuplicateCustomerSuggestionPanel'
-import { aggregateCustomers, normalizeIndianPhone10Digit, normalizeCustomerEmail } from '../../utils/customerCrmAggregator'
-import { SERVICE_CATEGORY_GROUPS } from '../../data/mockServiceRequests'
-
-const CUSTOMER_TYPES = ['Individual', 'Commercial', 'Government', 'Dealer / Partner', 'Other']
+import { aggregateCustomers, normalizeIndianPhone10Digit } from '../../utils/customerCrmAggregator'
+import {
+  SERVICE_CATEGORIES,
+  SERVICE_CATEGORY_GROUPS,
+  CUSTOMER_TYPES,
+  REQUEST_TYPES
+} from '../../data/mockServiceRequests'
+import { supabase, isSupabaseConfigured } from '../../lib/supabase'
 
 /**
  * ============================================================================
@@ -14,14 +18,20 @@ const CUSTOMER_TYPES = ['Individual', 'Commercial', 'Government', 'Dealer / Part
  * Allows authorized staff (Superadmin, Admin, Account, Technical, Engineer, HR)
  * to manually log new customer enquiries and service leads (e.g. walk-ins, phone calls).
  *
- * Invariants:
- * 1. Role-Enforced: Inventory staff cannot create enquiries.
- * 2. Duplicate Detection: Integrates DuplicateCustomerSuggestionPanel without secondary matching systems.
- * 3. Anti-Silent Merge: Never silently overwrites or blocks enquiry creation.
- * 4. PII Protection: Respects caller role; HR role redacts customer contact info in suggestions.
+ * Full Feature Parity with Public Service Enquiry Form:
+ * 1. Customer & Contact Details (Name, Phone, Email, Company, Customer Type).
+ * 2. Product & Hardware Details (Category, Request Type, Brand, Model, Serial, Invoice, Purchase Date).
+ * 3. Problem & Diagnostics (Conditional CCTV & PC/Laptop symptoms, Detailed Problem Description).
+ * 4. Service Location (In-shop vs On-site, Preferred Visit Date, On-site Address).
+ * 5. Attachment & File Upload (Screenshot/photo proof).
+ * 6. Role-Enforced: Inventory staff cannot create enquiries.
+ * 7. Duplicate Detection: Integrates DuplicateCustomerSuggestionPanel without secondary matching systems.
+ * 8. Anti-Silent Merge: Never silently overwrites or blocks enquiry creation.
+ * 9. PII Protection: Respects caller role; HR role redacts customer contact info in suggestions.
  * ============================================================================
  */
 export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }) {
+  const fileInputRef = useRef(null)
   const { adminUser } = useAdminAuth()
   const {
     enquiries = [],
@@ -31,20 +41,74 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     loadAdminEnquiries
   } = useAdminData()
 
-  // Form State
+  // 1. Customer & Contact Details
   const [customerName, setCustomerName] = useState('')
   const [mobileNumber, setMobileNumber] = useState('')
   const [email, setEmail] = useState('')
   const [company, setCompany] = useState('')
   const [customerType, setCustomerType] = useState('Individual')
+
+  // 2. Product & Hardware Details
   const [categoryInterest, setCategoryInterest] = useState('Desktop Computer')
+  const [requestType, setRequestType] = useState('Repair/Fault Diagnosis')
+  const [brand, setBrand] = useState('')
+  const [modelNumber, setModelNumber] = useState('')
+  const [serialNumber, setSerialNumber] = useState('')
+  const [invoiceNumber, setInvoiceNumber] = useState('')
+  const [purchaseDate, setPurchaseDate] = useState('')
+
+  // 3. Problem & Diagnostics
+  // CCTV Specifics
+  const [cctvCameraCount, setCctvCameraCount] = useState('')
+  const [cctvDvrDetails, setCctvDvrDetails] = useState('')
+  const [issueCameraOffline, setIssueCameraOffline] = useState(false)
+  const [issueRemoteViewing, setIssueRemoteViewing] = useState(false)
+  const [issueRecordingPlayback, setIssueRecordingPlayback] = useState(false)
+  const [issueCabling, setIssueCabling] = useState(false)
+  const [issuePower, setIssuePower] = useState(false)
+  const [issueNetwork, setIssueNetwork] = useState(false)
+
+  // Computer / Laptop Specifics
+  const [issueBootFailure, setIssueBootFailure] = useState(false)
+  const [issueDisplay, setIssueDisplay] = useState(false)
+  const [issueOverheating, setIssueOverheating] = useState(false)
+  const [issueSlowPerformance, setIssueSlowPerformance] = useState(false)
+  const [issueOsSoftware, setIssueOsSoftware] = useState(false)
+  const [issueDataRecovery, setIssueDataRecovery] = useState(false)
+  const [issueHardwareReplacement, setIssueHardwareReplacement] = useState(false)
+
+  // Detailed Problem Description
+  const [message, setMessage] = useState('')
+
+  // 4. Service Location
   const [serviceLocation, setServiceLocation] = useState('In-shop')
   const [siteAddress, setSiteAddress] = useState('')
-  const [message, setMessage] = useState('')
   const [preferredVisitDate, setPreferredVisitDate] = useState('')
 
+  // 5. Attachment
+  const [attachmentFile, setAttachmentFile] = useState(null)
+  const [attachmentPreview, setAttachmentPreview] = useState(null)
+
+  // UI state
   const [formError, setFormError] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const isCctvCategory = ['CCTV Camera', 'DVR/NVR', 'CCTV Complete System'].includes(categoryInterest)
+  const isComputerCategory = [
+    'Desktop Computer',
+    'Laptop',
+    'All-in-One PC (AIO)',
+    'Server / Workstation',
+    'CPU / Processor',
+    'Motherboard',
+    'RAM (Memory)',
+    'Storage (SSD / HDD / NVMe)',
+    'Graphics Card (GPU)',
+    'Power Supply (SMPS)',
+    'Cabinet / PC Case',
+    'CPU Cooler / Cooling Fan',
+    'Monitor / Display'
+  ].includes(categoryInterest)
 
   // Aggregate existing customers for duplicate suggestions
   const existingCustomers = useMemo(() => {
@@ -66,10 +130,34 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     setCompany('')
     setCustomerType('Individual')
     setCategoryInterest('Desktop Computer')
+    setRequestType('Repair/Fault Diagnosis')
+    setBrand('')
+    setModelNumber('')
+    setSerialNumber('')
+    setInvoiceNumber('')
+    setPurchaseDate('')
+    setCctvCameraCount('')
+    setCctvDvrDetails('')
+    setIssueCameraOffline(false)
+    setIssueRemoteViewing(false)
+    setIssueRecordingPlayback(false)
+    setIssueCabling(false)
+    setIssuePower(false)
+    setIssueNetwork(false)
+    setIssueBootFailure(false)
+    setIssueDisplay(false)
+    setIssueOverheating(false)
+    setIssueSlowPerformance(false)
+    setIssueOsSoftware(false)
+    setIssueDataRecovery(false)
+    setIssueHardwareReplacement(false)
+    setMessage('')
     setServiceLocation('In-shop')
     setSiteAddress('')
-    setMessage('')
     setPreferredVisitDate('')
+    setAttachmentFile(null)
+    setAttachmentPreview(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
     setFormError(null)
     setIsSubmitting(false)
   }, [])
@@ -78,6 +166,40 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     resetForm()
     onClose()
   }, [resetForm, onClose])
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+
+    // 5MB validation
+    if (file.size > 5 * 1024 * 1024) {
+      setFormError('Attachment size exceeds 5 MB. Please choose a smaller file or photo.')
+      return
+    }
+
+    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf']
+    if (!allowedTypes.includes(file.type)) {
+      setFormError('Invalid file format. Allowed formats: JPG, PNG, WEBP, or PDF.')
+      return
+    }
+
+    setAttachmentFile(file)
+    setFormError(null)
+
+    if (file.type.startsWith('image/')) {
+      const reader = new FileReader()
+      reader.onload = () => setAttachmentPreview(reader.result)
+      reader.readAsDataURL(file)
+    } else {
+      setAttachmentPreview(null)
+    }
+  }
+
+  const handleRemoveFile = () => {
+    setAttachmentFile(null)
+    setAttachmentPreview(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
 
   if (!isOpen) return null
 
@@ -118,35 +240,138 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     }
 
     if (serviceLocation === 'On-site' && (!siteAddress || siteAddress.trim().length < 5)) {
-      setFormError('Please enter a complete on-site address for technician dispatch.')
+      setFormError('Please provide your complete site address for on-site engineer visit.')
       return
     }
 
     setIsSubmitting(true)
     try {
+      let attachmentUrl = null
+
+      // Optional upload if live database & file selected
+      if (attachmentFile && isSupabaseConfigured && supabase) {
+        try {
+          const fileExt = attachmentFile.name.split('.').pop()
+          const fileName = `requests/${Date.now()}_${Math.random().toString(36).substring(2, 9)}.${fileExt}`
+          const { data: uploadData, error: uploadError } = await supabase.storage
+            .from('service-attachments')
+            .upload(fileName, attachmentFile, { cacheControl: '3600', upsert: false })
+
+          if (!uploadError && uploadData) {
+            const { data: publicUrlData } = supabase.storage
+              .from('service-attachments')
+              .getPublicUrl(uploadData.path)
+            attachmentUrl = publicUrlData?.publicUrl || uploadData.path
+          }
+        } catch (uploadErr) {
+          console.warn('Attachment upload skipped or failed:', uploadErr)
+        }
+      } else if (attachmentPreview) {
+        attachmentUrl = attachmentPreview
+      }
+
+      // Prepare conditional device details
+      const device_details = {}
+      if (isCctvCategory) {
+        device_details.camera_count = cctvCameraCount || null
+        device_details.dvr_nvr_details = cctvDvrDetails || null
+        device_details.issue_camera_offline = issueCameraOffline
+        device_details.issue_remote_viewing = issueRemoteViewing
+        device_details.issue_recording_playback = issueRecordingPlayback
+        device_details.issue_cabling = issueCabling
+        device_details.issue_power = issuePower
+        device_details.issue_network = issueNetwork
+      } else if (isComputerCategory) {
+        device_details.issue_boot_failure = issueBootFailure
+        device_details.issue_display = issueDisplay
+        device_details.issue_overheating = issueOverheating
+        device_details.issue_slow_performance = issueSlowPerformance
+        device_details.issue_os_software = issueOsSoftware
+        device_details.issue_data_recovery = issueDataRecovery
+        device_details.issue_hardware_replacement = issueHardwareReplacement
+      }
+
+      const diagnosticItems = []
+      if (isCctvCategory) {
+        if (cctvCameraCount) diagnosticItems.push(`Cameras: ${cctvCameraCount}`)
+        if (issueCameraOffline) diagnosticItems.push('Camera Offline')
+        if (issueRemoteViewing) diagnosticItems.push('Remote Viewing Issue')
+        if (issueRecordingPlayback) diagnosticItems.push('Recording/Playback Failure')
+        if (issueCabling) diagnosticItems.push('Cabling / Connector Fault')
+        if (issuePower) diagnosticItems.push('Power / Adapter Failure')
+        if (issueNetwork) diagnosticItems.push('Network / Switch Fault')
+      } else if (isComputerCategory) {
+        if (issueBootFailure) diagnosticItems.push('Boot Failure / No Power')
+        if (issueDisplay) diagnosticItems.push('Display / Screen Artifacts')
+        if (issueOverheating) diagnosticItems.push('Overheating / Loud Fan')
+        if (issueSlowPerformance) diagnosticItems.push('Slow Performance')
+        if (issueOsSoftware) diagnosticItems.push('OS / Software Crash')
+        if (issueDataRecovery) diagnosticItems.push('Data Recovery Needed')
+        if (issueHardwareReplacement) diagnosticItems.push('Hardware Replacement')
+      }
+      const diagnosticSummary = diagnosticItems.length > 0 ? diagnosticItems.join(', ') : 'General Inspection'
+
+      const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, '')
+      const randId = Math.floor(1000 + Math.random() * 9000)
+      const generatedTicketNumber = `ARS-SR-${todayStr}-${randId}`
+
       const contactInfo = cleanEmail ? `${normPhone} | ${cleanEmail}` : normPhone
+
+      // Structured message format preserving 100% of service-specific data
       const formattedMessage = [
-        `Customer Type: ${customerType}`,
-        company.trim() ? `Company: ${company.trim()}` : null,
-        `Service Mode: ${serviceLocation}`,
-        siteAddress.trim() ? `Site Address: ${siteAddress.trim()}` : null,
-        preferredVisitDate ? `Preferred Visit Date: ${preferredVisitDate}` : null,
-        '',
-        '--- Requirement / Symptoms ---',
-        cleanMessage
+        '[SERVICE & REPAIR REQUEST]',
+        `• Ticket Ref: ${generatedTicketNumber}`,
+        `• Customer Type: ${customerType}`,
+        company.trim() ? `• Company: ${company.trim()}` : null,
+        `• Product: ${categoryInterest} (${requestType})`,
+        `• Brand / Model: ${brand.trim() || 'N/A'}${modelNumber.trim() ? ` / ${modelNumber.trim()}` : ''}`,
+        `• Serial No: ${serialNumber.trim() || 'N/A'}${invoiceNumber.trim() ? ` | Invoice: ${invoiceNumber.trim()}` : ''}`,
+        `• Purchase Date: ${purchaseDate || 'N/A'}`,
+        `• Location: ${serviceLocation}${siteAddress.trim() ? ` (${siteAddress.trim()})` : ''}`,
+        `• Preferred Visit Date: ${preferredVisitDate || 'N/A'}`,
+        `• Diagnostics: ${diagnosticSummary}`,
+        '• Problem Description:',
+        cleanMessage,
+        attachmentUrl ? `• Attachment: ${attachmentUrl}` : null
       ].filter(Boolean).join('\n')
+
+      const serviceDetailsPayload = {
+        ticket_number: generatedTicketNumber,
+        customer_type: customerType,
+        company: company.trim() || null,
+        product_category: categoryInterest,
+        brand: brand.trim() || null,
+        model_number: modelNumber.trim() || null,
+        serial_number: serialNumber.trim() || null,
+        purchase_date: purchaseDate || null,
+        invoice_number: invoiceNumber.trim() || null,
+        request_type: requestType,
+        problem_description: cleanMessage,
+        service_location: serviceLocation,
+        site_address: siteAddress.trim() || null,
+        preferred_visit_date: preferredVisitDate || null,
+        attachment_url: attachmentUrl || null,
+        device_details,
+        diagnostics: diagnosticSummary,
+        status: 'new',
+        priority: 'medium',
+        warranty_status: 'pending_verification'
+      }
 
       if (typeof createAdminEnquiry === 'function') {
         const result = await createAdminEnquiry({
           customer_name: cleanName,
           contact_info: contactInfo,
-          category_interest: categoryInterest,
+          category_interest: `Service: ${categoryInterest}`.slice(0, 50),
           message: formattedMessage,
           phone: normPhone,
           email: cleanEmail || null,
           company: company.trim() || null,
           address: siteAddress.trim() || null,
-          service_location: serviceLocation
+          service_location: serviceLocation,
+          enquiry_type: 'service_request',
+          service_requested: `Service: ${categoryInterest} (${requestType})`,
+          service_details: serviceDetailsPayload
         })
 
         if (typeof onEnquiryCreated === 'function') {
@@ -189,8 +414,8 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
           background: '#ffffff',
           borderRadius: '12px',
           width: '100%',
-          maxWidth: '720px',
-          maxHeight: '90vh',
+          maxWidth: '840px',
+          maxHeight: '92vh',
           display: 'flex',
           flexDirection: 'column',
           boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
@@ -201,7 +426,7 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
         <div
           className="admin-modal-header"
           style={{
-            padding: '16px 20px',
+            padding: '16px 22px',
             borderBottom: '1px solid #e2e8f0',
             display: 'flex',
             alignItems: 'center',
@@ -210,11 +435,11 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
           }}
         >
           <div>
-            <h2 id="create-enquiry-modal-title" style={{ margin: 0, fontSize: '1.15rem', color: '#0f172a', fontWeight: 700 }}>
+            <h2 id="create-enquiry-modal-title" style={{ margin: 0, fontSize: '1.2rem', color: '#0f172a', fontWeight: 700 }}>
               ➕ Log New Customer Enquiry
             </h2>
-            <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: '#64748b' }}>
-              Record in-shop walk-ins, phone inquiries, and technical repair requests.
+            <p style={{ margin: '2px 0 0', fontSize: '0.82rem', color: '#64748b' }}>
+              Record in-shop walk-ins, phone inquiries, and technical service requests with full diagnostic specifications.
             </p>
           </div>
           <button
@@ -236,11 +461,11 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
         </div>
 
         {/* Scrollable Body */}
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }}>
+        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, overflow: 'hidden' }} noValidate>
           <div
             className="admin-modal-body"
             style={{
-              padding: '20px',
+              padding: '20px 24px',
               overflowY: 'auto',
               flex: 1
             }}
@@ -281,210 +506,715 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
               </div>
             )}
 
-            {/* 1. Customer Details */}
-            <div style={{ marginBottom: '18px' }}>
-              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0369a1', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                👤 Customer &amp; Contact Details
-              </span>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginTop: '10px' }}>
-                <div>
-                  <label htmlFor="enq-cust-name" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Customer Full Name <span style={{ color: '#ef4444' }}>*</span>
+            {/* 1. Customer & Contact Details */}
+            <div className="service-form-section" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '20px', marginBottom: '20px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px' }}>
+                <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>1</span>
+                  Customer &amp; Contact Details
+                </h4>
+                <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                  Provide your primary contact information for status updates and technician coordination.
+                </p>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                <div className="service-field-group">
+                  <label htmlFor="sr-customer-name" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Full Name <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                   </label>
                   <input
-                    id="enq-cust-name"
+                    id="sr-customer-name"
                     type="text"
                     className="admin-input"
-                    placeholder="e.g. Rajesh Sharma"
+                    name="customer_name"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="e.g. Rajesh Sharma"
                     required
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="enq-cust-phone" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    10-Digit Mobile Number <span style={{ color: '#ef4444' }}>*</span>
+                <div className="service-field-group">
+                  <label htmlFor="sr-mobile-number" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Mobile Number <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                   </label>
                   <input
-                    id="enq-cust-phone"
+                    id="sr-mobile-number"
                     type="tel"
                     className="admin-input"
-                    placeholder="e.g. 9876543210"
+                    name="mobile_number"
                     value={mobileNumber}
                     onChange={(e) => setMobileNumber(e.target.value)}
+                    placeholder="e.g. +91 98765 43210"
                     required
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="enq-cust-email" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Email Address <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 400 }}>(Optional)</span>
+                <div className="service-field-group">
+                  <label htmlFor="sr-email" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Email Address <span className="optional-tag" style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 400 }}>(Optional)</span>
                   </label>
                   <input
-                    id="enq-cust-email"
+                    id="sr-email"
                     type="email"
                     className="admin-input"
-                    placeholder="e.g. rajesh@company.com (optional)"
+                    name="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
+                    placeholder="e.g. rajesh@company.com (optional)"
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   />
+                  <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', display: 'block' }}>
+                    Optional — provide your email to receive enquiry tracking updates and service receipts.
+                  </span>
                 </div>
 
-                <div>
-                  <label htmlFor="enq-cust-company" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Company / Organization
-                  </label>
-                  <input
-                    id="enq-cust-company"
-                    type="text"
-                    className="admin-input"
-                    placeholder="e.g. Sharma Enterprises"
-                    value={company}
-                    onChange={(e) => setCompany(e.target.value)}
-                    disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="enq-cust-type" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Customer Type
+                <div className="service-field-group">
+                  <label htmlFor="sr-customer-type" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Customer Type <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                   </label>
                   <select
-                    id="enq-cust-type"
+                    id="sr-customer-type"
                     className="admin-select"
+                    name="customer_type"
                     value={customerType}
                     onChange={(e) => setCustomerType(e.target.value)}
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   >
-                    {CUSTOMER_TYPES.map((t) => (
-                      <option key={t} value={t}>{t}</option>
+                    {CUSTOMER_TYPES.map((type) => (
+                      <option key={type} value={type}>
+                        {type}
+                      </option>
                     ))}
                   </select>
                 </div>
+
+                <div className="service-field-group">
+                  <label htmlFor="sr-company" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Company / Organization
+                  </label>
+                  <input
+                    id="sr-company"
+                    type="text"
+                    className="admin-input"
+                    name="company"
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                    placeholder="e.g. Sharma Enterprises"
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+              </div>
+
+              {/* Duplicate Customer Suggestion Panel (Anti-Silent Merge) */}
+              <div style={{ marginTop: '12px' }}>
+                <DuplicateCustomerSuggestionPanel
+                  candidate={candidate}
+                  existingCustomers={existingCustomers}
+                  userRole={adminUser?.role}
+                  onSelectCustomer={(cust) => {
+                    if (cust.name) setCustomerName(cust.name)
+                    if (cust.normalizedPhone) setMobileNumber(cust.normalizedPhone)
+                    if (cust.email) setEmail(cust.email)
+                    if (cust.company) setCompany(cust.company)
+                    if (cust.address) setSiteAddress(cust.address)
+                    if (cust.customerType) setCustomerType(cust.customerType)
+                  }}
+                />
               </div>
             </div>
 
-            {/* Duplicate Customer Suggestion Panel (Anti-Silent Merge) */}
-            <DuplicateCustomerSuggestionPanel
-              candidate={candidate}
-              existingCustomers={existingCustomers}
-              userRole={adminUser?.role}
-              onSelectCustomer={(cust) => {
-                if (cust.name) setCustomerName(cust.name)
-                if (cust.normalizedPhone) setMobileNumber(cust.normalizedPhone)
-                if (cust.email) setEmail(cust.email)
-                if (cust.company) setCompany(cust.company)
-                if (cust.address) setSiteAddress(cust.address)
-                if (cust.customerType) setCustomerType(cust.customerType)
-              }}
-            />
+            {/* 2. Product & Hardware Details */}
+            <div className="service-form-section" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '20px', marginBottom: '20px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px' }}>
+                <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>2</span>
+                  Product &amp; Hardware Details
+                </h4>
+                <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                  Identify the hardware model, brand, and warranty information for accurate component sourcing.
+                </p>
+              </div>
 
-            {/* 2. Service & Hardware Requirement */}
-            <div style={{ marginBottom: '18px', paddingTop: '14px', borderTop: '1px solid #f1f5f9' }}>
-              <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0369a1', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                ⚙️ Hardware Category &amp; Requirement
-              </span>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '14px', marginTop: '10px' }}>
-                <div>
-                  <label htmlFor="enq-hardware-cat" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Hardware Category <span style={{ color: '#ef4444' }}>*</span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                <div className="service-field-group">
+                  <label htmlFor="sr-product-category" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Product Category <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                   </label>
                   <select
-                    id="enq-hardware-cat"
+                    id="sr-product-category"
                     className="admin-select"
+                    name="product_category"
                     value={categoryInterest}
                     onChange={(e) => setCategoryInterest(e.target.value)}
+                    required
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   >
                     {SERVICE_CATEGORY_GROUPS.map((grp) => (
                       <optgroup key={grp.group} label={grp.group}>
                         {grp.categories.map((cat) => (
-                          <option key={cat} value={cat}>{cat}</option>
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
                         ))}
                       </optgroup>
                     ))}
                   </select>
                 </div>
 
-                <div>
-                  <label htmlFor="enq-service-loc" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Service Mode <span style={{ color: '#ef4444' }}>*</span>
+                <div className="service-field-group">
+                  <label htmlFor="sr-request-type" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Request Type <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                   </label>
                   <select
-                    id="enq-service-loc"
+                    id="sr-request-type"
                     className="admin-select"
-                    value={serviceLocation}
-                    onChange={(e) => setServiceLocation(e.target.value)}
+                    name="request_type"
+                    value={requestType}
+                    onChange={(e) => setRequestType(e.target.value)}
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   >
-                    <option value="In-shop">🏢 In-Shop Carry-In</option>
-                    <option value="On-site">🏠 On-Site Field Visit</option>
+                    {REQUEST_TYPES.map((req) => (
+                      <option key={req} value={req}>
+                        {req}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
-                {serviceLocation === 'On-site' && (
-                  <div>
-                    <label htmlFor="enq-visit-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                      Preferred Visit Date
-                    </label>
-                    <input
-                      id="enq-visit-date"
-                      type="date"
-                      className="admin-input"
-                      value={preferredVisitDate}
-                      onChange={(e) => setPreferredVisitDate(e.target.value)}
-                      disabled={isSubmitting || isInventoryStaff}
-                      style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {serviceLocation === 'On-site' && (
-                <div style={{ marginTop: '12px' }}>
-                  <label htmlFor="enq-site-address" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    On-Site Visit Address <span style={{ color: '#ef4444' }}>*</span>
+                <div className="service-field-group">
+                  <label htmlFor="sr-brand" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Brand / Manufacturer
                   </label>
                   <input
-                    id="enq-site-address"
+                    id="sr-brand"
                     type="text"
                     className="admin-input"
-                    placeholder="Building, street, landmark, pincode"
-                    value={siteAddress}
-                    onChange={(e) => setSiteAddress(e.target.value)}
-                    required={serviceLocation === 'On-site'}
+                    name="brand"
+                    value={brand}
+                    onChange={(e) => setBrand(e.target.value)}
+                    placeholder="e.g. Intel, AMD, Dell, HP, ASUS, Gigabyte, Hikvision"
                     disabled={isSubmitting || isInventoryStaff}
-                    style={{ width: '100%', height: '36px', fontSize: '0.86rem' }}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
                   />
+                </div>
+
+                <div className="service-field-group">
+                  <label htmlFor="sr-model-number" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Model Number
+                  </label>
+                  <input
+                    id="sr-model-number"
+                    type="text"
+                    className="admin-input"
+                    name="model_number"
+                    value={modelNumber}
+                    onChange={(e) => setModelNumber(e.target.value)}
+                    placeholder="e.g. Core i7-14700K / Ryzen 7 7800X3D / Latitude 3440"
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+
+                <div className="service-field-group">
+                  <label htmlFor="sr-serial-number" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Serial Number (S/N)
+                  </label>
+                  <input
+                    id="sr-serial-number"
+                    type="text"
+                    className="admin-input"
+                    name="serial_number"
+                    value={serialNumber}
+                    onChange={(e) => setSerialNumber(e.target.value)}
+                    placeholder="Found on device barcode label"
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+
+                <div className="service-field-group">
+                  <label htmlFor="sr-invoice-number" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Invoice Reference <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 400 }}>(If purchased from ARS)</span>
+                  </label>
+                  <input
+                    id="sr-invoice-number"
+                    type="text"
+                    className="admin-input"
+                    name="invoice_number"
+                    value={invoiceNumber}
+                    onChange={(e) => setInvoiceNumber(e.target.value)}
+                    placeholder="e.g. INV-2025-0842"
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+
+                <div className="service-field-group">
+                  <label htmlFor="sr-purchase-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Estimated Purchase Date <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 400 }}>(For warranty verification)</span>
+                  </label>
+                  <input
+                    id="sr-purchase-date"
+                    type="date"
+                    className="admin-input"
+                    name="purchase_date"
+                    value={purchaseDate}
+                    onChange={(e) => setPurchaseDate(e.target.value)}
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 3. Problem & Diagnostics */}
+            <div className="service-form-section" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '20px', marginBottom: '20px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px' }}>
+                <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>3</span>
+                  Problem &amp; Diagnostics
+                </h4>
+                <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                  Detail the hardware fault symptoms observed to expedite component testing and repair.
+                </p>
+              </div>
+
+              {/* Conditional CCTV Diagnostics */}
+              {isCctvCategory && (
+                <div className="conditional-diagnostic-panel" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
+                  <div className="panel-badge-header" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.82rem', fontWeight: 700, color: '#0369a1', marginBottom: '14px' }}>
+                    <span className="panel-icon">📹</span>
+                    <span className="panel-title">CCTV Surveillance Diagnostics</span>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+                    <div className="service-field-group">
+                      <label htmlFor="sr-camera-count" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                        Number of Installed Cameras
+                      </label>
+                      <input
+                        id="sr-camera-count"
+                        type="number"
+                        className="admin-input"
+                        name="cctv_camera_count"
+                        value={cctvCameraCount}
+                        onChange={(e) => setCctvCameraCount(e.target.value)}
+                        min="1"
+                        max="128"
+                        placeholder="e.g. 4, 8, 16"
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                      />
+                    </div>
+
+                    <div className="service-field-group">
+                      <label htmlFor="sr-dvr-details" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                        DVR / NVR Model &amp; Channels
+                      </label>
+                      <input
+                        id="sr-dvr-details"
+                        type="text"
+                        className="admin-input"
+                        name="cctv_dvr_details"
+                        value={cctvDvrDetails}
+                        onChange={(e) => setCctvDvrDetails(e.target.value)}
+                        placeholder="e.g. 8-Channel NVR with 2TB HDD"
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                      />
+                    </div>
+                  </div>
+
+                  <span className="checklist-subheading" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '8px' }}>
+                    Surveillance System Symptoms Observed:
+                  </span>
+                  <div className="checklist-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '8px' }}>
+                    <label className={`selectable-checkbox-card ${issueCameraOffline ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueCameraOffline ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueCameraOffline ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueCameraOffline}
+                        onChange={(e) => setIssueCameraOffline(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Camera Offline / "No Video"</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>One or more channels showing a black screen</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueRemoteViewing ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueRemoteViewing ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueRemoteViewing ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueRemoteViewing}
+                        onChange={(e) => setIssueRemoteViewing(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Remote Mobile App Disconnected</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Unable to stream live feed via smartphone app</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueRecordingPlayback ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueRecordingPlayback ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueRecordingPlayback ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueRecordingPlayback}
+                        onChange={(e) => setIssueRecordingPlayback(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Recording / Playback Error</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Hard drive not recording or footage playback fails</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueCabling ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueCabling ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueCabling ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueCabling}
+                        onChange={(e) => setIssueCabling(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Cabling / Connector Damage</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Cut wires, corroded BNC or weather-damaged conduits</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issuePower ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issuePower ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issuePower ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issuePower}
+                        onChange={(e) => setIssuePower(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>SMPS Power Supply Failure</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Central power supply unit dead or LED indicators off</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueNetwork ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueNetwork ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueNetwork ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueNetwork}
+                        onChange={(e) => setIssueNetwork(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>PoE Switch / IP Conflict</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>PoE port faults, IP address conflicts, or router changes</span>
+                      </div>
+                    </label>
+                  </div>
                 </div>
               )}
 
-              <div style={{ marginTop: '12px' }}>
-                <label htmlFor="enq-requirement-desc" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                  Requirement / Fault Symptoms <span style={{ color: '#ef4444' }}>*</span>
+              {/* Conditional Computer / Laptop Diagnostics */}
+              {isComputerCategory && (
+                <div className="conditional-diagnostic-panel" style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px', padding: '16px', marginBottom: '16px' }}>
+                  <div className="panel-badge-header" style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '4px 10px', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.82rem', fontWeight: 700, color: '#0369a1', marginBottom: '14px' }}>
+                    <span className="panel-icon">💻</span>
+                    <span className="panel-title">Computer &amp; Laptop Diagnostic Indicators</span>
+                  </div>
+
+                  <span className="checklist-subheading" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '8px' }}>
+                    Hardware Symptoms &amp; Faults Observed:
+                  </span>
+                  <div className="checklist-cards-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '8px' }}>
+                    <label className={`selectable-checkbox-card ${issueBootFailure ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueBootFailure ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueBootFailure ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueBootFailure}
+                        onChange={(e) => setIssueBootFailure(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Boot Failure / No Power</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Device does not turn on, no display, or no POST beeps</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueDisplay ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueDisplay ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueDisplay ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueDisplay}
+                        onChange={(e) => setIssueDisplay(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Display Lines / Screen Artifacts</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Screen flickering, dead backlight, or distorted graphics</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueOverheating ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueOverheating ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueOverheating ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueOverheating}
+                        onChange={(e) => setIssueOverheating(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Overheating / Loud Fan</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Severe thermal throttling, fan constantly at maximum speed</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueSlowPerformance ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueSlowPerformance ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueSlowPerformance ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueSlowPerformance}
+                        onChange={(e) => setIssueSlowPerformance(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Extreme Slowdown / Freezing</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>100% disk usage, random system freezes under normal load</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueOsSoftware ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueOsSoftware ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueOsSoftware ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueOsSoftware}
+                        onChange={(e) => setIssueOsSoftware(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Blue Screen (BSOD) / Boot Loop</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Windows crashes repeatedly, automatic repair loops</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueDataRecovery ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueDataRecovery ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueDataRecovery ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueDataRecovery}
+                        onChange={(e) => setIssueDataRecovery(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Critical Data Recovery Needed</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>Drive unreadable or files accidentally formatted</span>
+                      </div>
+                    </label>
+
+                    <label className={`selectable-checkbox-card ${issueHardwareReplacement ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '10px 12px', background: issueHardwareReplacement ? '#eff6ff' : '#ffffff', border: `1.5px solid ${issueHardwareReplacement ? '#2563eb' : '#e2e8f0'}`, borderRadius: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={issueHardwareReplacement}
+                        onChange={(e) => setIssueHardwareReplacement(e.target.checked)}
+                        disabled={isSubmitting || isInventoryStaff}
+                        style={{ marginTop: '3px' }}
+                      />
+                      <div className="checkbox-text-content">
+                        <span className="checkbox-main-label" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#0f172a' }}>Component Upgrade / Replacement</span>
+                        <span className="checkbox-sub-label" style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>NVMe SSD, RAM upgrade, replacement battery or keyboard</span>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* Problem Description Field */}
+              <div className="service-field-group">
+                <label htmlFor="sr-problem-desc" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                  Detailed Problem Description <span className="required-star" style={{ color: '#ef4444' }}>*</span>
                 </label>
                 <textarea
-                  id="enq-requirement-desc"
+                  id="sr-problem-desc"
                   className="admin-input"
-                  rows={3}
-                  placeholder="Describe customer requirement or hardware problem symptoms observed..."
+                  name="problem_description"
+                  rows={4}
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
+                  placeholder="Please explain what happened, when the issue started, and any error messages, unusual beeps, or symptoms observed..."
                   required
                   disabled={isSubmitting || isInventoryStaff}
                   style={{ width: '100%', fontSize: '0.86rem', resize: 'vertical' }}
                 />
+                <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', display: 'block' }}>
+                  Minimum 10 characters required for technical triage.
+                </span>
+              </div>
+            </div>
+
+            {/* 4. Service Location */}
+            <div className="service-form-section" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '20px', marginBottom: '20px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px' }}>
+                <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>4</span>
+                  Service Location
+                </h4>
+                <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                  Choose whether the field technician visits customer premises or if device is delivered into service center.
+                </p>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+                <label className={`location-option-card ${serviceLocation === 'On-site' ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', padding: '12px 16px', background: serviceLocation === 'On-site' ? '#eff6ff' : '#ffffff', border: `1.5px solid ${serviceLocation === 'On-site' ? '#2563eb' : '#e2e8f0'}`, borderRadius: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="radio"
+                    name="service_location"
+                    value="On-site"
+                    checked={serviceLocation === 'On-site'}
+                    onChange={(e) => setServiceLocation(e.target.value)}
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <div className="location-card-content" style={{ marginLeft: '10px' }}>
+                    <span className="location-title" style={{ display: 'block', fontSize: '0.88rem', fontWeight: 700, color: '#0f172a' }}>🏠 On-Site Field Visit</span>
+                    <span className="location-desc" style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Certified technician visits customer home, office, school, or retail site</span>
+                  </div>
+                </label>
+
+                <label className={`location-option-card ${serviceLocation === 'In-shop' ? 'selected' : ''}`} style={{ display: 'flex', alignItems: 'flex-start', padding: '12px 16px', background: serviceLocation === 'In-shop' ? '#eff6ff' : '#ffffff', border: `1.5px solid ${serviceLocation === 'In-shop' ? '#2563eb' : '#e2e8f0'}`, borderRadius: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="radio"
+                    name="service_location"
+                    value="In-shop"
+                    checked={serviceLocation === 'In-shop'}
+                    onChange={(e) => setServiceLocation(e.target.value)}
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ marginTop: '3px' }}
+                  />
+                  <div className="location-card-content" style={{ marginLeft: '10px' }}>
+                    <span className="location-title" style={{ display: 'block', fontSize: '0.88rem', fontWeight: 700, color: '#0f172a' }}>🏢 In-Shop Carry-In</span>
+                    <span className="location-desc" style={{ display: 'block', fontSize: '0.75rem', color: '#64748b' }}>Customer delivers equipment to ARS Computers service center bench</span>
+                  </div>
+                </label>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '14px' }}>
+                <div className="service-field-group">
+                  <label htmlFor="sr-visit-date" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                    Preferred Visit Date <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 400 }}>(Optional)</span>
+                  </label>
+                  <input
+                    id="sr-visit-date"
+                    type="date"
+                    className="admin-input"
+                    name="preferred_visit_date"
+                    value={preferredVisitDate}
+                    onChange={(e) => setPreferredVisitDate(e.target.value)}
+                    disabled={isSubmitting || isInventoryStaff}
+                    style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                  />
+                </div>
+
+                {serviceLocation === 'On-site' && (
+                  <div className="service-field-group" style={{ gridColumn: 'span 2' }}>
+                    <label htmlFor="sr-site-address" style={{ display: 'block', fontSize: '0.82rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
+                      On-Site Address / Office Location <span className="required-star" style={{ color: '#ef4444' }}>*</span>
+                    </label>
+                    <input
+                      id="sr-site-address"
+                      type="text"
+                      className="admin-input"
+                      name="site_address"
+                      value={siteAddress}
+                      onChange={(e) => setSiteAddress(e.target.value)}
+                      placeholder="House/Plot No., Building/Floor, Street, Landmark, Pin Code"
+                      required={serviceLocation === 'On-site'}
+                      disabled={isSubmitting || isInventoryStaff}
+                      style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 5. Attachment & Submit */}
+            <div className="service-form-section" style={{ paddingBottom: '10px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px' }}>
+                <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>5</span>
+                  Attachment &amp; Submit
+                </h4>
+                <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                  Attach an image of the equipment, damaged cable, or on-screen error to help engineers arrive with the correct spare components.
+                </p>
+              </div>
+
+              <input
+                id="sr-file-attachment"
+                type="file"
+                ref={fileInputRef}
+                onChange={handleFileChange}
+                accept="image/jpeg,image/png,image/webp,application/pdf"
+                style={{ display: 'none' }}
+              />
+
+              <div className="attachment-upload-box" style={{ marginTop: '8px' }}>
+                {attachmentFile ? (
+                  <div className="attachment-preview-card" style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '10px 14px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '8px' }}>
+                    {attachmentPreview ? (
+                      <img src={attachmentPreview} alt="Selected file preview" style={{ width: '48px', height: '48px', objectFit: 'cover', borderRadius: '4px' }} />
+                    ) : (
+                      <div style={{ fontSize: '1.8rem' }}>📄</div>
+                    )}
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <span style={{ display: 'block', fontSize: '0.84rem', fontWeight: 600, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {attachmentFile.name}
+                      </span>
+                      <span style={{ display: 'block', fontSize: '0.74rem', color: '#64748b' }}>
+                        {(attachmentFile.size / (1024 * 1024)).toFixed(2)} MB • {attachmentFile.type || 'Document'}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRemoveFile}
+                      style={{ background: '#fee2e2', border: '1px solid #fecaca', borderRadius: '6px', color: '#991b1b', padding: '4px 10px', fontSize: '0.78rem', cursor: 'pointer', fontWeight: 600 }}
+                    >
+                      ✕ Remove
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => fileInputRef.current?.click()}
+                    role="button"
+                    tabIndex="0"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        fileInputRef.current?.click()
+                      }
+                    }}
+                    style={{ border: '2px dashed #cbd5e1', borderRadius: '8px', padding: '18px', textAlign: 'center', background: '#f8fafc', cursor: 'pointer', transition: 'all 0.15s ease' }}
+                  >
+                    <div style={{ fontSize: '1.5rem', marginBottom: '4px' }}>📎</div>
+                    <span style={{ display: 'block', fontSize: '0.85rem', fontWeight: 600, color: '#334155' }}>
+                      Click to attach a hardware photo or screenshot
+                    </span>
+                    <span style={{ display: 'block', fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                      Supported: JPEG, PNG, WEBP or PDF (Maximum 5 MB)
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -493,7 +1223,7 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
           <div
             className="admin-modal-footer"
             style={{
-              padding: '14px 20px',
+              padding: '14px 22px',
               borderTop: '1px solid #e2e8f0',
               display: 'flex',
               justifyContent: 'flex-end',
@@ -506,7 +1236,7 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
               className="btn-outline btn-sm"
               onClick={handleClose}
               disabled={isSubmitting}
-              style={{ padding: '6px 14px', fontSize: '0.85rem' }}
+              style={{ padding: '6px 16px', fontSize: '0.85rem' }}
             >
               Cancel
             </button>
@@ -515,7 +1245,7 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
               className="btn-primary btn-sm"
               disabled={isSubmitting || isInventoryStaff}
               style={{
-                padding: '6px 18px',
+                padding: '6px 20px',
                 fontSize: '0.85rem',
                 fontWeight: 600,
                 background: '#0284c7',
@@ -523,7 +1253,8 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                 color: '#ffffff',
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: '6px'
+                gap: '6px',
+                borderRadius: '6px'
               }}
             >
               {isSubmitting ? (

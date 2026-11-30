@@ -24,6 +24,7 @@ export function parseServiceEnquiry(enquiry) {
       isService: true,
       ticketNumber: sd.ticket_number,
       customerType: sd.customer_type,
+      company: sd.company || enquiry.company || null,
       productCategory: sd.product_category,
       requestType: sd.request_type,
       brandModel: `${sd.brand || 'N/A'}${sd.model_number ? ` / ${sd.model_number}` : ''}`,
@@ -31,7 +32,7 @@ export function parseServiceEnquiry(enquiry) {
       purchaseDate: sd.purchase_date,
       serviceLocation: `${sd.service_location || 'On-site'}${sd.site_address ? ` (${sd.site_address})` : ''}`,
       preferredVisitDate: sd.preferred_visit_date,
-      diagnosticsSummary: typeof sd.device_details === 'object' && sd.device_details ? Object.keys(sd.device_details).filter(k => sd.device_details[k] === true).map(k => k.replace(/^issue_/, '').replace(/_/g, ' ')).join(', ') : null,
+      diagnosticsSummary: sd.diagnostics || (typeof sd.device_details === 'object' && sd.device_details ? Object.keys(sd.device_details).filter(k => sd.device_details[k] === true).map(k => k.replace(/^issue_/, '').replace(/_/g, ' ')).join(', ') : null),
       attachmentUrl: sd.attachment_url,
       problemDescription: sd.problem_description
     }
@@ -68,6 +69,7 @@ export function parseServiceEnquiry(enquiry) {
     isService: true,
     ticketNumber,
     customerType,
+    company: getLineVal('Company') || enquiry.company || null,
     productCategory: productLine || (enquiry.category_interest ? enquiry.category_interest.replace(/^service:\s*/i, '') : null),
     requestType: productLine ? (productLine.match(/\((.*?)\)/)?.[1] || null) : null,
     brandModel,

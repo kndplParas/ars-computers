@@ -1104,7 +1104,10 @@ export function AdminDataProvider({ children }) {
       email,
       company,
       address,
-      service_location
+      service_location,
+      enquiry_type = 'service_request',
+      service_requested,
+      service_details
     }) => {
       if (!['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role)) {
         throw new Error('Access denied: Authorized staff privileges required to log customer enquiries.')
@@ -1132,6 +1135,25 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
+        const rpcPayload = Array.isArray(data) ? data[0] : data
+        const newId = rpcPayload?.id
+
+        if (newId && (service_details || company || address || service_requested || enquiry_type)) {
+          try {
+            await supabase.rpc('update_enquiry_details', {
+              p_enquiry_id: newId,
+              p_company: company || null,
+              p_customer_address: address || null,
+              p_service_requested: service_requested || null,
+              p_enquiry_type: enquiry_type || 'service_request',
+              p_service_details: service_details || null,
+              p_edit_summary: 'Initial service specifications recorded during enquiry creation'
+            })
+          } catch (updateErr) {
+            console.warn('Could not update extended enquiry details via update_enquiry_details:', updateErr)
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -1149,16 +1171,32 @@ export function AdminDataProvider({ children }) {
         email: email || null,
         company: company || null,
         address: address || null,
+        customer_address: address || null,
         category_interest: category_interest || 'General IT Hardware Enquiry',
-        service_requested: category_interest || 'General IT Hardware Enquiry',
+        service_requested: service_requested || category_interest || 'General IT Hardware Enquiry',
+        enquiry_type: enquiry_type || 'service_request',
+        service_details: service_details || null,
+        service_location: service_location || 'In-shop',
         message: message || 'Customer enquiry recorded by staff.',
         status: 'new',
         workflow_tab: 'new',
         created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
+        updated_at: new Date().toISOString(),
+        is_archived: false,
+        is_in_bin: false
       }
 
       setDemoEnquiries((prev) => [newEnquiry, ...prev])
+      try {
+        const raw = localStorage.getItem('ars_admin_demo_enquiries_v1')
+        const existing = raw ? JSON.parse(raw) : []
+        localStorage.setItem(
+          'ars_admin_demo_enquiries_v1',
+          JSON.stringify([newEnquiry, ...existing])
+        )
+      } catch (e) {
+        console.warn('Failed to save to demo enquiries storage:', e)
+      }
       return newEnquiry
     },
     [isLiveDatabase, adminUser, demoEnquiries.length, loadAdminEnquiries]
