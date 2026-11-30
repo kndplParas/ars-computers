@@ -10,11 +10,14 @@ export default function SiteHeader({ activeSection = '', selectedCategory = '' }
 
   const [categories, setCategories] = useState(CATEGORIES)
   const [isDropdownOpen, setIsDropdownOpen] = useState(false)
+  const [isServiceDropdownOpen, setIsServiceDropdownOpen] = useState(false)
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [mobileProductsOpen, setMobileProductsOpen] = useState(false)
+  const [mobileServicesOpen, setMobileServicesOpen] = useState(false)
   const [isMobileSearchOpen, setIsMobileSearchOpen] = useState(false)
 
   const dropdownRef = useRef(null)
+  const serviceDropdownRef = useRef(null)
 
   useEffect(() => {
     let isMounted = true
@@ -40,6 +43,9 @@ export default function SiteHeader({ activeSection = '', selectedCategory = '' }
       if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
         setIsDropdownOpen(false)
       }
+      if (serviceDropdownRef.current && !serviceDropdownRef.current.contains(event.target)) {
+        setIsServiceDropdownOpen(false)
+      }
     }
     document.addEventListener('mousedown', handleClickOutside)
     return () => document.removeEventListener('mousedown', handleClickOutside)
@@ -47,8 +53,10 @@ export default function SiteHeader({ activeSection = '', selectedCategory = '' }
 
   const closeMenus = () => {
     setIsDropdownOpen(false)
+    setIsServiceDropdownOpen(false)
     setIsMobileMenuOpen(false)
     setMobileProductsOpen(false)
+    setMobileServicesOpen(false)
     setIsMobileSearchOpen(false)
   }
 
@@ -179,13 +187,81 @@ export default function SiteHeader({ activeSection = '', selectedCategory = '' }
             </div>
           </div>
 
-          {/* 4. Services */}
-          <button
-            className={`nav-link-btn ${activeSection === 'services' ? 'active' : ''}`}
-            onClick={() => handleNavClick('services')}
+          {/* 4. Service (with Dropdown) */}
+          <div
+            className={`nav-dropdown ${isServiceDropdownOpen ? 'open' : ''}`}
+            ref={serviceDropdownRef}
+            onMouseEnter={() => setIsServiceDropdownOpen(true)}
+            onMouseLeave={() => setIsServiceDropdownOpen(false)}
           >
-            Services
-          </button>
+            <button
+              className={`nav-link-btn dropdown-toggle ${
+                location.pathname === '/raise-enquiry' ||
+                location.pathname === '/track-enquiry' ||
+                activeSection === 'services'
+                  ? 'active'
+                  : ''
+              }`}
+              onClick={() => setIsServiceDropdownOpen(prev => !prev)}
+              aria-haspopup="true"
+              aria-expanded={isServiceDropdownOpen}
+            >
+              <span>Service</span>
+              <span className={`dropdown-chevron ${isServiceDropdownOpen ? 'rotated' : ''}`}>▾</span>
+            </button>
+
+            <div className="dropdown-menu" role="menu" style={{ width: '280px' }}>
+              <div className="dropdown-header">
+                <span>Services &amp; Support</span>
+              </div>
+              <div className="dropdown-items">
+                <button
+                  className={`dropdown-item ${activeSection === 'services' && location.pathname === '/' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    handleNavClick('services')
+                  }}
+                  role="menuitem"
+                >
+                  <span className="dropdown-item-icon">⚙️</span>
+                  <div className="dropdown-item-info">
+                    <span className="dropdown-item-title">Our Services</span>
+                    <span className="dropdown-item-desc">Hardware repair, CCTV &amp; AMC</span>
+                  </div>
+                </button>
+
+                <button
+                  className={`dropdown-item ${location.pathname === '/raise-enquiry' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    navigate('/raise-enquiry')
+                  }}
+                  role="menuitem"
+                >
+                  <span className="dropdown-item-icon">🛠️</span>
+                  <div className="dropdown-item-info">
+                    <span className="dropdown-item-title">Raise an Enquiry</span>
+                    <span className="dropdown-item-desc">Dedicated service request form</span>
+                  </div>
+                </button>
+
+                <button
+                  className={`dropdown-item ${location.pathname === '/track-enquiry' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    navigate('/track-enquiry')
+                  }}
+                  role="menuitem"
+                >
+                  <span className="dropdown-item-icon">🔎</span>
+                  <div className="dropdown-item-info">
+                    <span className="dropdown-item-title">Track Your Enquiry</span>
+                    <span className="dropdown-item-desc">Live status via mobile or email OTP</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
 
           {/* 5. Contact */}
           <button
@@ -303,12 +379,55 @@ export default function SiteHeader({ activeSection = '', selectedCategory = '' }
             )}
           </div>
 
-          <button
-            className="mobile-nav-item"
-            onClick={() => handleNavClick('services')}
-          >
-            Services &amp; AMC
-          </button>
+          {/* Mobile Service Expandable Item */}
+          <div className="mobile-dropdown-group">
+            <button
+              className={`mobile-nav-item mobile-dropdown-toggle ${
+                location.pathname === '/raise-enquiry' ||
+                location.pathname === '/track-enquiry' ||
+                activeSection === 'services'
+                  ? 'active'
+                  : ''
+              }`}
+              onClick={() => setMobileServicesOpen(prev => !prev)}
+              aria-expanded={mobileServicesOpen}
+            >
+              <span>Service</span>
+              <span className={`dropdown-chevron ${mobileServicesOpen ? 'rotated' : ''}`}>▾</span>
+            </button>
+
+            {mobileServicesOpen && (
+              <div className="mobile-submenu">
+                <button
+                  className={`mobile-submenu-item ${activeSection === 'services' && location.pathname === '/' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    handleNavClick('services')
+                  }}
+                >
+                  <span>⚙️</span> Our Services
+                </button>
+                <button
+                  className={`mobile-submenu-item ${location.pathname === '/raise-enquiry' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    navigate('/raise-enquiry')
+                  }}
+                >
+                  <span>🛠️</span> Raise an Enquiry
+                </button>
+                <button
+                  className={`mobile-submenu-item ${location.pathname === '/track-enquiry' ? 'active' : ''}`}
+                  onClick={() => {
+                    closeMenus()
+                    navigate('/track-enquiry')
+                  }}
+                >
+                  <span>🔎</span> Track Your Enquiry
+                </button>
+              </div>
+            )}
+          </div>
 
           <button
             className="mobile-nav-item"

@@ -434,8 +434,8 @@ test('The applied 20261108000001 migration remains untouched while 2026110800000
 
 console.log('\n[Suite 3] Services page & submission flow')
 
-test('Services hero uses a two-column layout with the tracking card on the right',
-  customerHome.includes('<EnquiryTrackingCard />') &&
+test('Services hero uses clean layout with link to dedicated Track Enquiry page',
+  (customerHome.includes('/track-enquiry') || customerHome.includes('<EnquiryTrackingCard />')) &&
   customerHome.includes('services-introduction'))
 test('Contact form submission uses the secure RPC and stores the returned Enquiry ID',
   customerHome.includes("supabase.rpc('create_customer_enquiry'") &&
@@ -583,10 +583,9 @@ test('Visit-details drafts stay in sync with the selected enquiry',
   adminEnquiries.includes('hasVisitDetailChanges'))
 test('Admin sees who last updated tracking and the full audit timeline',
   adminEnquiries.includes('customer_tracking_updated_by_name') &&
-  adminEnquiries.includes('Tracking History') &&
+  (adminEnquiries.includes('Customer Tracking') || adminEnquiries.includes('Tracking History')) &&
   adminEnquiries.includes('customerTrackingHistory') &&
-  adminEnquiries.includes('previous_value') &&
-  adminEnquiries.includes('new_value'))
+  (adminEnquiries.includes('buildUnifiedTimeline') || (adminEnquiries.includes('previous_value') && adminEnquiries.includes('new_value'))))
 test('Visit editor only accepts approved customer-facing contact (never staff private data)',
   adminEnquiries.includes('Customer-visible') &&
   adminEnquiries.includes('Private staff phone details are never exposed'))

@@ -9,8 +9,6 @@ import serviceBiometricImg from '../assets/Gemini_Generated_Image_t9ckf7t9ckf7t9
 import servicePrinterImg from '../assets/Gemini_Generated_Image_qx3vpzqx3vpzqx3v (4).png'
 import SiteHeader from '../components/SiteHeader'
 import SiteFooter from '../components/SiteFooter'
-import CustomerServiceRequestForm from '../components/CustomerServiceRequestForm'
-import EnquiryTrackingCard from '../components/EnquiryTrackingCard'
 import '../App.css'
 
 
@@ -40,19 +38,6 @@ function CustomerHomePage() {
 
   const [activeSection, setActiveSection] = useState('home')
   const [showScrollTop, setShowScrollTop] = useState(false)
-
-  // Service section mode tab ('offerings' | 'request')
-  const [serviceTab, setServiceTab] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const hash = window.location.hash
-      const params = new URLSearchParams(window.location.search)
-      if (hash === '#service-request' || params.get('service') === 'request') {
-        return 'request'
-      }
-    }
-    return 'offerings'
-  })
-  const [serviceRequestCategory, setServiceRequestCategory] = useState('Desktop Computer')
 
   // Controlled form state (initialized with URL query params if present)
   const [formData, setFormData] = useState(() => {
@@ -137,16 +122,16 @@ function CustomerHomePage() {
   useEffect(() => {
     if (window.location.hash) {
       const id = window.location.hash.replace('#', '')
+      if (id === 'service-request') {
+        navigate('/raise-enquiry', { replace: true })
+        return
+      }
       setTimeout(() => {
-        if (id === 'service-request') {
-          setServiceTab('request')
-        }
-        const targetId = id === 'service-request' ? 'services' : id
-        const el = document.getElementById(targetId)
+        const el = document.getElementById(id)
         if (el) el.scrollIntoView({ behavior: 'smooth' })
       }, 150)
     }
-  }, [])
+  }, [navigate])
 
   const scrollToSection = (id) => {
     const el = document.getElementById(id)
@@ -155,19 +140,14 @@ function CustomerHomePage() {
     }
   }
 
-  // Handle raising a specific after-sales service ticket
+  // Handle raising a specific after-sales service ticket -> navigates to dedicated enquiry page
   const handleRaiseServiceCard = (catName) => {
-    setServiceRequestCategory(catName)
-    setServiceTab('request')
-    scrollToSection('services')
+    navigate(`/raise-enquiry?category=${encodeURIComponent(catName)}`)
   }
 
-  // Handle direct navigation to service enquiry form from hero
+  // Handle direct navigation to service enquiry form from hero -> navigates to dedicated enquiry page
   const handleServiceEnquiryHeroClick = () => {
-    setServiceTab('request')
-    setTimeout(() => {
-      scrollToSection('services')
-    }, 50)
+    navigate('/raise-enquiry')
   }
 
   // Handle direct inquiry click from category card or service card
@@ -563,20 +543,20 @@ function CustomerHomePage() {
       {/* 4. SERVICES SECTION */}
       <section id="services" className="services-section">
         <div className="section-container">
-          <div className="section-header-centered services-hero-layout">
-            <div className="services-introduction">
+          <div className="section-header-centered">
+            <div className="services-introduction" style={{ maxWidth: '820px', margin: '0 auto' }}>
               <span className="section-tag">Professional Services &amp; Repairs</span>
               <h3 className="section-title">Installation, Maintenance &amp; After-Sales Support</h3>
               <p className="section-subtitle">
                 Comprehensive hardware diagnostics, CCTV surveillance engineering, and technical repair services delivered by certified engineers with guaranteed workmanship.
               </p>
-              <div className="services-intro-actions">
+              <div className="services-intro-actions" style={{ justifyContent: 'center' }}>
                 <button
                   type="button"
                   className="btn-outline services-capabilities-btn"
-                  onClick={() => setServiceTab('offerings')}
+                  onClick={() => scrollToSection('services-grid')}
                 >
-                  ⚙️ Service Capabilities &amp; AMC
+                  ⚙️ Explore Service Offerings
                 </button>
                 <button
                   type="button"
@@ -585,14 +565,18 @@ function CustomerHomePage() {
                 >
                   🛠️ Raise a Service / Repair Request
                 </button>
+                <button
+                  type="button"
+                  className="btn-outline"
+                  onClick={() => navigate('/track-enquiry')}
+                >
+                  🔎 Track Existing Enquiry
+                </button>
               </div>
             </div>
-            <EnquiryTrackingCard />
           </div>
 
-          {serviceTab === 'offerings' ? (
-            <div id="service-panel-offerings" role="tabpanel" aria-labelledby="service-tab-offerings">
-              <div className="services-grid">
+          <div id="services-grid" className="services-grid">
                 <div className="service-card">
                   <div className="service-card-image-wrap">
                     <img
@@ -741,16 +725,7 @@ function CustomerHomePage() {
                   </div>
                 </div>
               </div>
-            </div>
-          ) : (
-            <div id="service-panel-request" role="tabpanel" aria-labelledby="service-tab-request">
-              <CustomerServiceRequestForm
-                initialCategory={serviceRequestCategory}
-                onCancel={() => setServiceTab('offerings')}
-              />
-            </div>
-          )}
-        </div>
+          </div>
       </section>
 
       {/* PROCESS SECTION: How It Works */}

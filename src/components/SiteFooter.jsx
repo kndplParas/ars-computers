@@ -75,6 +75,8 @@ export default function SiteFooter() {
             <li><button onClick={() => handleNavClick('about')}>About Us</button></li>
             <li><button onClick={() => handleNavClick('products')}>Product Catalog</button></li>
             <li><button onClick={() => handleNavClick('services')}>Services &amp; AMC</button></li>
+            <li><button onClick={() => navigate('/raise-enquiry')}>Raise a Service Enquiry</button></li>
+            <li><button onClick={() => navigate('/track-enquiry')}>Track Your Enquiry</button></li>
             <li><button onClick={() => handleNavClick('contact')}>Contact &amp; Quotes</button></li>
             <li><button onClick={() => navigate('/credits')}>Image Credits &amp; Licences</button></li>
             <li><button onClick={() => navigate('/admin')} style={{ color: '#0284c7', fontWeight: 600 }}>🔒 Staff Admin Portal</button></li>

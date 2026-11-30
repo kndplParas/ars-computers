@@ -19,6 +19,8 @@ const AdminCustomersPage = lazy(() => import('./pages/admin/AdminCustomersPage')
 const AdminStaffPage = lazy(() => import('./pages/admin/AdminStaffPage'))
 const AdminLoginPage = lazy(() => import('./pages/admin/AdminLoginPage'))
 const SearchResultsPage = lazy(() => import('./pages/SearchResultsPage'))
+const RaiseEnquiryPage = lazy(() => import('./pages/RaiseEnquiryPage'))
+const TrackEnquiryPage = lazy(() => import('./pages/TrackEnquiryPage'))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage'))
 const ImageCreditsPage = lazy(() => import('./pages/ImageCreditsPage'))
 
@@ -68,6 +70,12 @@ function App() {
               <Routes>
                 {/* Customer Facing Website */}
                 <Route path="/" element={<CustomerHomePage />} />
+                <Route path="/raise-enquiry" element={<RaiseEnquiryPage />} />
+                <Route path="/track-enquiry" element={<TrackEnquiryPage />} />
+                <Route path="/track" element={<Navigate to="/track-enquiry" replace />} />
+                <Route path="/tracking" element={<Navigate to="/track-enquiry" replace />} />
+                <Route path="/enquiry" element={<Navigate to="/raise-enquiry" replace />} />
+                <Route path="/service-request" element={<Navigate to="/raise-enquiry" replace />} />
                 <Route path="/category/:slug" element={<CategoryRouteWrapper />} />
                 <Route path="/products/:slug" element={<ProductRouteWrapper />} />
                 <Route path="/product/:slug" element={<ProductRouteWrapper />} />
