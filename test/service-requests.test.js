@@ -145,21 +145,24 @@ assert(
   'Renders confirmation screen with unique copyable ticket ID upon submission'
 )
 
-// 3. Customer Home Page Integration
-console.log('\n[Suite 3] Inspecting src/pages/CustomerHomePage.jsx integration:')
+// 3. Customer Home Page & Dedicated Enquiry Page Integration
+console.log('\n[Suite 3] Inspecting src/pages/CustomerHomePage.jsx and RaiseEnquiryPage.jsx integration:')
 const homePagePath = path.join(projectRoot, 'src', 'pages', 'CustomerHomePage.jsx')
 const homePageCode = fs.readFileSync(homePagePath, 'utf8')
+const raisePagePath = path.join(projectRoot, 'src', 'pages', 'RaiseEnquiryPage.jsx')
+assert(fs.existsSync(raisePagePath), 'RaiseEnquiryPage.jsx exists')
+const raisePageCode = fs.readFileSync(raisePagePath, 'utf8')
 
 assert(
-  homePageCode.includes('CustomerServiceRequestForm'),
-  'CustomerHomePage.jsx imports CustomerServiceRequestForm'
+  raisePageCode.includes('CustomerServiceRequestForm'),
+  'RaiseEnquiryPage.jsx imports CustomerServiceRequestForm'
 )
 
 assert(
   homePageCode.includes('id="services"') &&
-  homePageCode.includes('service-mode-tabs') &&
-  homePageCode.includes('serviceTab'),
-  'Embeds Raise a Service Request tab switcher directly inside existing #services section'
+  homePageCode.includes('/raise-enquiry') &&
+  homePageCode.includes('handleRaiseServiceCard'),
+  'Preserves #services section with dedicated navigation to /raise-enquiry'
 )
 
 assert(
@@ -282,8 +285,8 @@ assert(ticketRegex.test(sampleTicket), `Sample ticket ID matches expected patter
 // 7. Service Enquiry Routing: Form writes to Enquiries (NOT Service Tickets)
 console.log('\n[Suite 7] Verifying Service Enquiry Routing to Enquiries Table (Not service_requests):')
 assert(
-  /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(formCode),
-  'Customer service form writes submissions to public.enquiries'
+  (formCode.includes('create_customer_enquiry') || /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(formCode)),
+  'Customer service form writes submissions to public.enquiries via secure RPC'
 )
 
 assert(
@@ -422,17 +425,16 @@ assert(
 
 // Verify ordinary enquiries on Customer Home Page & Product Details Page continue working
 assert(
-  /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(homePageCode) &&
-  homePageCode.includes('category_interest: formData.category_interest'),
-  'CustomerHomePage continues submitting ordinary contact enquiries to public.enquiries'
+  (homePageCode.includes('create_customer_enquiry') || /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(homePageCode)) &&
+  homePageCode.includes('formData.category_interest'),
+  'CustomerHomePage continues submitting ordinary contact enquiries via secure RPC'
 )
 
 const productDetailsPath = path.join(projectRoot, 'src', 'pages', 'ProductDetailsPage.jsx')
 const productDetailsCode = fs.readFileSync(productDetailsPath, 'utf8')
 assert(
-  /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(productDetailsCode) &&
-  productDetailsCode.includes('category_interest: categoryInterest'),
-  'ProductDetailsPage continues submitting product quote enquiries to public.enquiries'
+  productDetailsCode.includes('WhatsAppButton') && productDetailsCode.includes('WhatsAppSelectionBar'),
+  'ProductDetailsPage handles product enquiries via dedicated WhatsApp integration'
 )
 
 // Final Report
