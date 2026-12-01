@@ -82,10 +82,12 @@ test('Enquiry Creation with Optional Email Suite', async (t) => {
       'CustomerHomePage must check that at least one of phone or email is provided'
     )
 
-    // Formats p_contact_info properly
+    // Sends separate validated phone and email fields without inserting into main enquiries
     assert.ok(
-      homeSrc.includes('contactInfo && email ? `${contactInfo} | ${email}` : (contactInfo || email)'),
-      'CustomerHomePage must set p_contact_info to contactInfo || email without trailing pipes'
+      homeSrc.includes('phone: contactInfo,') &&
+        homeSrc.includes('email,') &&
+        !homeSrc.includes('create_customer_enquiry'),
+      'CustomerHomePage must send separate phone and email fields to email endpoint without creating enquiry rows'
     )
   })
 

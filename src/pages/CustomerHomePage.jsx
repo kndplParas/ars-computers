@@ -1,6 +1,5 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import { fetchPublicCatalog, getInstantCatalog } from '../lib/catalog'
 import { CATEGORY_BACKGROUND_IMAGES } from '../data/categories'
 import serviceCustomPcImg from '../assets/Gemini_Generated_Image_qx3vpzqx3vpzqx3v.png'
@@ -59,7 +58,11 @@ function CustomerHomePage() {
     success: false,
     error: null
   })
-  const [submittedEnquiryId, setSubmittedEnquiryId] = useState(null)
+  const submissionIdRef = useRef(null)
+  const createSubmissionId = () =>
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
 
   // Fetch active catalog from Supabase (with unconfigured demo fallback)
   useEffect(() => {
@@ -239,48 +242,43 @@ function CustomerHomePage() {
     setFormStatus({ loading: true, success: false, error: null })
 
     try {
-      if (isSupabaseConfigured && supabase) {
-        // Secure RPC validates and inserts, then returns the generated enquiry reference.
-        // Contact info keeps the established "phone | email" segment format so
-        // the customer can verify with either the mobile number or the email.
-        const submitPromise = supabase.rpc('create_customer_enquiry', {
-          p_name: name,
-          p_contact_info: contactInfo && email ? `${contactInfo} | ${email}` : (contactInfo || email),
-          p_category_interest: formData.category_interest,
-          p_message: message
+      if (!submissionIdRef.current) {
+        submissionIdRef.current = createSubmissionId()
+      }
+
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 15000)
+
+      let response
+      try {
+        response = await fetch('/api/contact/notify', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({
+            name,
+            phone: contactInfo,
+            email,
+            category_interest: formData.category_interest,
+            message,
+            client_submission_id: submissionIdRef.current,
+            website_hp: formData.website_hp || ''
+          })
         })
+      } finally {
+        clearTimeout(timeoutId)
+      }
 
-        const timeoutPromise = new Promise((_, reject) =>
-          setTimeout(() => reject(new Error('Submission timed out')), 8000)
+      const payload = await response.json().catch(() => null)
+      if (!response.ok || !payload?.success) {
+        throw new Error(
+          payload?.error || 'Unable to send your message right now. Please try calling our desk directly.'
         )
-
-        const { data, error: insertErr } = await Promise.race([submitPromise, timeoutPromise])
-
-        if (insertErr) {
-          throw insertErr
-        }
-
-        const payload = Array.isArray(data) ? data[0] : data
-        setSubmittedEnquiryId(payload?.enquiry_number || null)
-
-        // Best-effort server-side Contact Us email notification; failure never undoes
-        // or blocks the saved enquiry (Worker cron retries via notification_outbox).
-        if (payload?.id) {
-          fetch('/api/contact/notify', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            keepalive: true,
-            body: JSON.stringify({ enquiry_id: payload.id })
-          }).catch(() => {})
-        }
-      } else {
-        // Graceful local handling when offline or unconfigured
-        await new Promise(resolve => setTimeout(resolve, 400))
-        setSubmittedEnquiryId(null)
       }
 
       // Record successful submission timestamp for client throttling
       sessionStorage.setItem(lastSubmissionKey, String(Date.now()))
+      submissionIdRef.current = createSubmissionId()
 
       setFormStatus({ loading: false, success: true, error: null })
       setFormData({
@@ -292,10 +290,14 @@ function CustomerHomePage() {
         website_hp: ''
       })
     } catch (err) {
+      const messageText =
+        err?.name === 'AbortError'
+          ? 'Sending your message timed out. Please try again or call our desk directly.'
+          : err?.message || 'Unable to send your inquiry. Please try calling our desk directly.'
       setFormStatus({
         loading: false,
         success: false,
-        error: err?.message || 'Unable to submit your inquiry. Please try calling our desk directly.'
+        error: messageText
       })
     }
   }
@@ -831,19 +833,11 @@ function CustomerHomePage() {
                 <div className="form-success-banner">
                   <span className="success-icon">✓</span>
                   <strong>Thank You!</strong>
-                  <p>Your inquiry has been received. Our team will contact you shortly.</p>
-                  {submittedEnquiryId && (
-                    <div className="submission-reference-box">
-                      <span>Your Enquiry ID</span>
-                      <strong>{submittedEnquiryId}</strong>
-                      <small>Use this ID and the mobile number or email address used on this form to track your enquiry on the Services page.</small>
-                    </div>
-                  )}
+                  <p>Your inquiry has been emailed to our team. We will contact you shortly.</p>
                   <button
                     className="btn-outline clear-filter-btn"
                     style={{ marginTop: '16px' }}
                     onClick={() => {
-                      setSubmittedEnquiryId(null)
                       setFormStatus({ loading: false, success: false, error: null })
                     }}
                   >

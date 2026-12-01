@@ -423,11 +423,13 @@ assert(
   'Prepared migration safely extends enquiries with non-destructive forward-only columns'
 )
 
-// Verify ordinary enquiries on Customer Home Page & Product Details Page continue working
+// Verify Contact Us on Customer Home Page uses email-only flow & Product Details Page continues working
 assert(
-  (homePageCode.includes('create_customer_enquiry') || /supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(homePageCode)) &&
+  !homePageCode.includes('create_customer_enquiry') &&
+  !/supabase\s*\.\s*from\(\s*['"]enquiries['"]\s*\)\s*\.\s*insert/.test(homePageCode) &&
+  homePageCode.includes("fetch('/api/contact/notify'") &&
   homePageCode.includes('formData.category_interest'),
-  'CustomerHomePage continues submitting ordinary contact enquiries via secure RPC'
+  'CustomerHomePage submits Contact Us via email-only endpoint without creating main enquiry records'
 )
 
 const productDetailsPath = path.join(projectRoot, 'src', 'pages', 'ProductDetailsPage.jsx')

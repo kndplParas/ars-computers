@@ -437,9 +437,9 @@ console.log('\n[Suite 3] Services page & submission flow')
 test('Services hero uses clean layout with link to dedicated Track Enquiry page',
   (customerHome.includes('/track-enquiry') || customerHome.includes('<EnquiryTrackingCard />')) &&
   customerHome.includes('services-introduction'))
-test('Contact form submission uses the secure RPC and stores the returned Enquiry ID',
-  customerHome.includes("supabase.rpc('create_customer_enquiry'") &&
-  customerHome.includes('Your Enquiry ID'))
+test('Contact form submission uses email-only delivery without creating main enquiry records',
+  !customerHome.includes("supabase.rpc('create_customer_enquiry'") &&
+  customerHome.includes("fetch('/api/contact/notify'"))
 test('Service & Repair form uses the same secure RPC without duplicate enquiry records',
   serviceForm.includes("supabase.rpc('create_customer_enquiry'") &&
   !serviceForm.includes(".from('enquiries')\n          .insert"))
