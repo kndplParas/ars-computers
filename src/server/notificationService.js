@@ -153,29 +153,52 @@ export function dedupeRecipients(recipients = []) {
 export function getNotificationConfig(env = {}) {
   const supabaseUrl = String(env.SUPABASE_URL || env.VITE_SUPABASE_URL || '').replace(/\/+$/, '')
   const serviceRoleKey = String(env.SUPABASE_SERVICE_ROLE_KEY || '')
-  const resendApiKey = String(env.RESEND_API_KEY || '')
+  const resendApiKey = String(env.RESEND_API_KEY || '').trim()
+  const resendContactApiKey = String(env.RESEND_CONTACT_API_KEY || '').trim()
   const emailFrom = String(env.EMAIL_FROM || '').trim()
   const cloudflareBinding =
     env.NOTIFICATION_EMAIL && typeof env.NOTIFICATION_EMAIL.send === 'function'
       ? env.NOTIFICATION_EMAIL
       : null
 
+  const requestedProvider = String(env.EMAIL_PROVIDER || '').trim().toLowerCase()
+  const effectiveRequestedProvider = requestedProvider || 'resend'
+
   let provider = null
-  if (resendApiKey && emailFrom) {
-    provider = 'resend'
-  } else if (cloudflareBinding && emailFrom) {
-    provider = 'cloudflare'
+  if (requestedProvider === 'resend') {
+    provider = resendApiKey && emailFrom ? 'resend' : null
+  } else if (requestedProvider === 'cloudflare') {
+    provider = cloudflareBinding && emailFrom ? 'cloudflare' : null
+  } else if (!requestedProvider) {
+    if (resendApiKey && emailFrom) {
+      provider = 'resend'
+    } else if (cloudflareBinding && emailFrom) {
+      provider = 'cloudflare'
+    }
   }
 
-  const contactNotificationEmail = normalizeEmail(env.CONTACT_NOTIFICATION_EMAIL || '')
+  // Dedicated Contact Us notifications strictly require RESEND_CONTACT_API_KEY with
+  // EMAIL_PROVIDER=resend (never falling back to staff RESEND_API_KEY) and only ever
+  // target the fixed official inbox address arscomputer.ukdrdr@gmail.com.
+  const contactProvider =
+    effectiveRequestedProvider === 'resend' && resendContactApiKey && emailFrom ? 'resend' : null
+  const rawContactNotificationEmail = normalizeEmail(env.CONTACT_NOTIFICATION_EMAIL || '')
+  const contactNotificationEmail =
+    rawContactNotificationEmail === OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+      ? OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+      : ''
 
   return {
     configured: Boolean(supabaseUrl && serviceRoleKey && provider && emailFrom),
+    contactConfigured: Boolean(supabaseUrl && serviceRoleKey && contactProvider && emailFrom),
+    requestedProvider: effectiveRequestedProvider,
     supabaseUrl,
     serviceRoleKey,
     resendApiKey,
+    resendContactApiKey,
     emailFrom,
-    contactNotificationEmail: isValidEmail(contactNotificationEmail) ? contactNotificationEmail : '',
+    contactNotificationEmail,
+    contactProvider,
     cloudflareBinding,
     provider,
     appBaseUrl: String(env.APP_BASE_URL || DEFAULT_APP_BASE_URL).replace(/\/+$/, ''),
@@ -627,12 +650,19 @@ export async function buildRecipientIdempotencyKey(eventKey, email) {
 
 export async function sendNotificationEmail(
   config,
-  { to, subject, text, html, idempotencyKey },
+  { to, subject, text, html, idempotencyKey, keyScope = 'staff' },
   fetchImpl = fetch
 ) {
-  if (!config?.configured) {
+  const isContactScope = keyScope === 'contact'
+  const isScopeConfigured = isContactScope
+    ? Boolean(config?.contactConfigured)
+    : Boolean(config?.configured)
+
+  if (!isScopeConfigured) {
     throw new NotificationConfigurationError(
-      'Email provider is not configured. Set RESEND_API_KEY and EMAIL_FROM on the Cloudflare Worker.'
+      isContactScope
+        ? 'Contact Us email provider is not configured. Set RESEND_CONTACT_API_KEY and EMAIL_FROM on the Cloudflare Worker.'
+        : 'Email provider is not configured. Set RESEND_API_KEY and EMAIL_FROM on the Cloudflare Worker.'
     )
   }
 
@@ -640,11 +670,22 @@ export async function sendNotificationEmail(
     throw new NotificationConfigurationError('Notification recipient is missing.')
   }
 
-  if (config.provider === 'resend') {
+  const activeProvider = isContactScope ? config.contactProvider : config.provider
+  const activeResendKey = isContactScope ? config.resendContactApiKey : config.resendApiKey
+
+  if (activeProvider === 'resend') {
+    if (!activeResendKey) {
+      throw new NotificationConfigurationError(
+        isContactScope
+          ? 'Contact Us email provider is not configured. Set RESEND_CONTACT_API_KEY and EMAIL_FROM on the Cloudflare Worker.'
+          : 'Email provider is not configured. Set RESEND_API_KEY and EMAIL_FROM on the Cloudflare Worker.'
+      )
+    }
+
     const response = await fetchImpl(RESEND_ENDPOINT, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${config.resendApiKey}`,
+        Authorization: `Bearer ${activeResendKey}`,
         'Content-Type': 'application/json',
         'Idempotency-Key': idempotencyKey
       },
@@ -659,7 +700,10 @@ export async function sendNotificationEmail(
 
     if (!response.ok) {
       const detail = await readErrorMessage(response)
-      const safeDetail = detail.replaceAll(String(to), maskEmail(to))
+      let safeDetail = detail.replaceAll(String(to), maskEmail(to))
+      if (activeResendKey) {
+        safeDetail = safeDetail.replaceAll(activeResendKey, '[REDACTED]')
+      }
       const errorMessage = `Email provider rejected the message (HTTP ${response.status}${safeDetail ? `: ${safeDetail}` : ''}).`
 
       // Specifically identify invalid/unroutable/sandbox recipient rejection from Resend:
@@ -696,7 +740,7 @@ export async function sendNotificationEmail(
     return { provider: 'resend', messageId }
   }
 
-  if (config.provider === 'cloudflare') {
+  if (activeProvider === 'cloudflare') {
     await config.cloudflareBinding.send({
       from: config.emailFrom,
       to,
@@ -842,8 +886,9 @@ export async function processNotificationOutbox(env = {}, deps = {}) {
         ? deps.now()
         : new Date()
   const config = getNotificationConfig(env)
+  const anyProviderConfigured = Boolean(config.configured || config.contactConfigured)
   const summary = {
-    configured: config.configured,
+    configured: anyProviderConfigured,
     processed: 0,
     sent: 0,
     failed: 0,
@@ -852,7 +897,7 @@ export async function processNotificationOutbox(env = {}, deps = {}) {
     emailsFailed: 0
   }
 
-  if (!config.configured) {
+  if (!anyProviderConfigured) {
     logger.warn?.(
       '[email-notifications] Provider not configured. Set SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, RESEND_API_KEY and EMAIL_FROM on the Cloudflare Worker. Outbox rows remain pending.'
     )
@@ -979,6 +1024,18 @@ export async function processNotificationOutbox(env = {}, deps = {}) {
     const failureMessages = []
 
     for (const recipient of pendingRecipients) {
+      const isContactUsInboxRecipient =
+        recipient.role === 'contact_inbox' ||
+        recipient.id === 'official-contact-inbox' ||
+        (claimed.event_type === 'new_enquiry' &&
+          config.contactNotificationEmail &&
+          recipient.email === config.contactNotificationEmail &&
+          isContactUsEligibleEnquiry({
+            enquiryType: claimed.payload?.enquiry_type,
+            categoryInterest: claimed.payload?.category_interest,
+            message: claimed.payload?.message
+          }))
+
       try {
         const result = await sendNotificationEmail(
           config,
@@ -987,7 +1044,8 @@ export async function processNotificationOutbox(env = {}, deps = {}) {
             subject: email.subject,
             text: email.text,
             html: email.html,
-            idempotencyKey: await buildRecipientIdempotencyKey(claimed.event_key, recipient.email)
+            idempotencyKey: await buildRecipientIdempotencyKey(claimed.event_key, recipient.email),
+            keyScope: isContactUsInboxRecipient ? 'contact' : 'staff'
           },
           fetchImpl
         )
@@ -1357,7 +1415,8 @@ async function executeContactUsNotification({
         subject: email.subject,
         text: email.text,
         html: email.html,
-        idempotencyKey
+        idempotencyKey,
+        keyScope: 'contact'
       },
       fetchImpl
     )
@@ -1458,17 +1517,15 @@ export async function notifyContactUsEnquiry(env = {}, { enquiryId } = {}, deps 
   }
 
   const config = getNotificationConfig(env)
-  const recipientEmail = normalizeEmail(
-    config.contactNotificationEmail || OFFICIAL_CONTACT_NOTIFICATION_EMAIL
-  )
+  const recipientEmail = OFFICIAL_CONTACT_NOTIFICATION_EMAIL
 
-  if (!config.configured || !isValidEmail(recipientEmail)) {
+  if (!config.contactConfigured || !isValidEmail(recipientEmail)) {
     logger.warn?.(
-      '[email-notifications] Contact Us notification skipped: email provider is not configured.'
+      '[email-notifications] Contact Us notification skipped: RESEND_CONTACT_API_KEY or EMAIL_FROM is not configured.'
     )
     return {
       status: 503,
-      body: { success: false, error: 'Email notification provider is not configured.' }
+      body: { success: false, error: 'Contact Us email notification provider is not configured.' }
     }
   }
 

@@ -49,6 +49,13 @@ const BASE_ENV = {
   APP_BASE_URL: 'https://arscomputer.com'
 }
 
+const CONTACT_ENV = {
+  ...BASE_ENV,
+  EMAIL_PROVIDER: 'resend',
+  RESEND_CONTACT_API_KEY: 're_contact_test_key',
+  CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+}
+
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body ?? {}), {
     status,
@@ -937,7 +944,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
       staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }]
     })
 
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
 
     // 1. Immediate notification on Contact Us submission
@@ -945,6 +952,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     assert.equal(first.status, 200)
     assert.equal(first.body.success, true)
     assert.equal(resendCalls(calls).length, 1)
+    assert.equal(resendCalls(calls)[0].headers.Authorization, `Bearer ${CONTACT_ENV.RESEND_CONTACT_API_KEY}`)
     assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com'])
     assert.ok(state.rows[0].delivered_to.includes('arscomputer.ukdrdr@gmail.com'))
 
@@ -954,10 +962,11 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     assert.equal(second.body.alreadySent, true)
     assert.equal(resendCalls(calls).length, 1)
 
-    // 3. Subsequent cron run notifies staff only and skips already-delivered arscomputer.ukdrdr@gmail.com
+    // 3. Subsequent cron run notifies staff only using RESEND_API_KEY and skips already-delivered arscomputer.ukdrdr@gmail.com
     const cronSummary = await processNotificationOutbox(env, { fetchImpl, logger: QUIET_LOGGER, now })
     assert.equal(cronSummary.sent, 1)
     assert.equal(cronSummary.emailsSent, 1)
+    assert.equal(resendCalls(calls)[1].headers.Authorization, `Bearer ${BASE_ENV.RESEND_API_KEY}`)
     assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com', 'head@example.com'])
   })
 
@@ -976,7 +985,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     })
 
     const skipped = await notifyContactUsEnquiry(
-      BASE_ENV,
+      CONTACT_ENV,
       { enquiryId: CONTACT_ENQUIRY_ID },
       { fetchImpl, logger: QUIET_LOGGER, now: new Date('2026-12-01T06:45:05.000Z') }
     )
@@ -985,7 +994,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     assert.equal(resendCalls(calls).length, 0)
 
     const failed = await notifyContactUsEnquiry(
-      BASE_ENV,
+      CONTACT_ENV,
       { enquiryId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
       { fetchImpl, logger: QUIET_LOGGER, now: new Date('2026-12-01T06:45:05.000Z') }
     )
@@ -1004,7 +1013,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enquiry_id: 'not-a-uuid' })
       }),
-      BASE_ENV
+      CONTACT_ENV
     )
     assert.equal(badPostRes.status, 400)
 
@@ -1013,7 +1022,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
 
     const homeCode = fs.readFileSync(path.join(projectRoot, 'src', 'pages', 'CustomerHomePage.jsx'), 'utf8')
     assert.match(homeCode, /fetch\('\/api\/contact\/notify'/)
-    assert.doesNotMatch(homeCode, /RESEND_API_KEY|SMTP|gmail.*password|app.*password/i)
+    assert.doesNotMatch(homeCode, /RESEND_API_KEY|RESEND_CONTACT_API_KEY|SMTP|gmail.*password|app.*password/i)
   })
 
   test('Worker fetch + scheduled end-to-end integration with mocked Supabase and Resend', async () => {
@@ -1047,7 +1056,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
       }
     })
 
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
 
     // 1. Initial Worker POST fails at Resend: enquiry & outbox remain intact
@@ -1143,7 +1152,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
       return fetchImpl(url, options)
     }
 
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
 
     const responses = await Promise.all(
@@ -1245,7 +1254,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
         },
         body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
       }),
-      BASE_ENV,
+      CONTACT_ENV,
       {},
       { fetchImpl: failingOutboxFetch, logger: QUIET_LOGGER, now }
     )
@@ -1293,7 +1302,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
 
   test('excludes CustomerServiceRequestForm [SERVICE & REPAIR REQUEST] and Admin general enquiries from official Gmail', async () => {
     resetContactNotifyRateLimit()
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
 
     const serviceFormId = '11111111-1111-4111-8111-111111111112'
@@ -1437,7 +1446,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     ]
     assert.deepEqual([...CONTACT_US_CATEGORY_SLUGS], expectedSlugs)
 
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
     const serviceSlugId = '66666666-6666-4666-8666-666666666661'
 
@@ -1503,7 +1512,7 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
 
   test('merges concurrent delivered_to checkpoints safely without overwriting staff deliveries', async () => {
     resetContactNotifyRateLimit()
-    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const env = CONTACT_ENV
     const now = new Date('2026-12-01T06:45:05.000Z')
     const outboxId = '88888888-8888-4888-8888-888888888881'
 
@@ -1563,12 +1572,169 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     }
 
     const fallbackRes = await notifyContactUsEnquiry(
-      env,
+      CONTACT_ENV,
       { enquiryId: '99999999-9999-4999-8999-999999999992' },
       { fetchImpl: failingCheckpointFetch, logger: QUIET_LOGGER, now }
     )
     assert.equal(fallbackRes.status, 200)
     assert.equal(fallbackRes.body.success, true)
+    resetContactNotifyRateLimit()
+  })
+
+  test('enforces Resend-only EMAIL_PROVIDER="resend" default, separates RESEND_CONTACT_API_KEY cleanly, and never falls back to staff key', async () => {
+    resetContactNotifyRateLimit()
+    const wrangler = fs.readFileSync(path.join(projectRoot, 'wrangler.jsonc'), 'utf8')
+    assert.match(wrangler, /"EMAIL_PROVIDER"\s*:\s*"resend"/)
+    assert.match(wrangler, /"CONTACT_NOTIFICATION_EMAIL"\s*:\s*"arscomputer\.ukdrdr@gmail\.com"/)
+    assert.doesNotMatch(wrangler, /RESEND_API_KEY|RESEND_CONTACT_API_KEY|GMAIL_APP_PASSWORD|EMAIL_FROM/)
+
+    const separatedCfg = getNotificationConfig(CONTACT_ENV)
+    assert.equal(separatedCfg.configured, true)
+    assert.equal(separatedCfg.contactConfigured, true)
+    assert.equal(separatedCfg.provider, 'resend')
+    assert.equal(separatedCfg.contactProvider, 'resend')
+    assert.equal(separatedCfg.requestedProvider, 'resend')
+
+    // Missing RESEND_CONTACT_API_KEY leaves staff configured=true, contactConfigured=false (no silent fallback)
+    const staffOnlyCfg = getNotificationConfig({
+      ...BASE_ENV,
+      EMAIL_PROVIDER: 'resend',
+      CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+    })
+    assert.equal(staffOnlyCfg.configured, true)
+    assert.equal(staffOnlyCfg.contactConfigured, false)
+
+    // 1. Direct Contact Us request fails safely with 503 + sanitized log when RESEND_CONTACT_API_KEY is missing,
+    // even when RESEND_API_KEY IS set (zero Resend calls, zero leaked secret values)
+    const capturedWarnings = []
+    const capturedErrors = []
+    const capturingLogger = {
+      info() {},
+      warn: (...args) => capturedWarnings.push(args.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ')),
+      error: (...args) => capturedErrors.push(args.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '))
+    }
+
+    const enquiry = sampleContactEnquiry()
+    const outboxRow = newEnquiryRow({
+      id: 'cccccccc-1111-4111-8111-111111111111',
+      event_key: `new_enquiry:${CONTACT_ENQUIRY_ID}`,
+      enquiry_id: CONTACT_ENQUIRY_ID,
+      payload: {
+        enquiry_id: CONTACT_ENQUIRY_ID,
+        enquiry_number: enquiry.enquiry_number,
+        customer_name: enquiry.name,
+        contact_info: enquiry.contact_info,
+        category_interest: enquiry.category_interest,
+        message: enquiry.message,
+        created_at: enquiry.created_at
+      }
+    })
+    const { fetchImpl, calls, state } = createNotificationFetch({
+      enquiries: [enquiry],
+      rows: [outboxRow],
+      staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }]
+    })
+    const now = new Date('2026-12-01T07:30:00.000Z')
+
+    const missingContactKeyEnv = {
+      ...BASE_ENV,
+      EMAIL_PROVIDER: 'resend',
+      RESEND_CONTACT_API_KEY: '',
+      CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+    }
+
+    const notifyRes = await notifyContactUsEnquiry(
+      missingContactKeyEnv,
+      { enquiryId: CONTACT_ENQUIRY_ID },
+      { fetchImpl, logger: capturingLogger, now }
+    )
+    assert.equal(notifyRes.status, 503)
+    assert.match(notifyRes.body.error, /Contact Us email notification provider is not configured/)
+    assert.equal(resendCalls(calls).length, 0)
+    assert.ok(capturedWarnings.some((msg) => /RESEND_CONTACT_API_KEY/.test(msg)))
+    assert.equal(capturedWarnings.join('\n').includes(BASE_ENV.RESEND_API_KEY), false)
+
+    // 2. Cron outbox processing sends staff notification using RESEND_API_KEY, fails safely for official inbox
+    // without falling back to RESEND_API_KEY, and keeps official inbox out of delivered_to for retry
+    const cronSummaryNoContactKey = await processNotificationOutbox(missingContactKeyEnv, {
+      fetchImpl,
+      logger: capturingLogger,
+      now
+    })
+    assert.equal(cronSummaryNoContactKey.emailsSent, 1)
+    assert.equal(cronSummaryNoContactKey.emailsFailed, 1)
+    assert.equal(resendCalls(calls).length, 1)
+    assert.equal(sentAddresses(calls)[0], 'head@example.com')
+    assert.equal(resendCalls(calls)[0].headers.Authorization, `Bearer ${BASE_ENV.RESEND_API_KEY}`)
+    assert.deepEqual(state.rows[0].delivered_to, ['head@example.com'])
+    assert.match(state.rows[0].last_error, /RESEND_CONTACT_API_KEY/)
+    assert.equal(capturedErrors.join('\n').includes(BASE_ENV.RESEND_API_KEY), false)
+
+    // 3. Once RESEND_CONTACT_API_KEY is added, cron retry delivers ONLY the pending Contact Us inbox email
+    // using RESEND_CONTACT_API_KEY (Bearer re_contact_test_key)
+    const cronSummaryRecovered = await processNotificationOutbox(CONTACT_ENV, {
+      fetchImpl,
+      logger: QUIET_LOGGER,
+      now
+    })
+    assert.equal(cronSummaryRecovered.sent, 1)
+    assert.equal(cronSummaryRecovered.emailsSent, 1)
+    assert.equal(resendCalls(calls).length, 2)
+    assert.equal(sentAddresses(calls)[1], OFFICIAL_CONTACT_NOTIFICATION_EMAIL)
+    assert.equal(
+      resendCalls(calls)[1].headers.Authorization,
+      `Bearer ${CONTACT_ENV.RESEND_CONTACT_API_KEY}`
+    )
+    assert.deepEqual([...state.rows[0].delivered_to].sort(), [
+      OFFICIAL_CONTACT_NOTIFICATION_EMAIL,
+      'head@example.com'
+    ])
+
+    // 4. Assignment notifications continue using staff RESEND_API_KEY exclusively
+    const assignRow = assignmentRow('enquiry_assigned', {
+      new_employee_id: 'u2',
+      new_employee_name: 'Service Engineer'
+    })
+    const assignFetch = createNotificationFetch({
+      rows: [assignRow],
+      staff: STAFF
+    })
+    await processNotificationOutbox(CONTACT_ENV, {
+      fetchImpl: assignFetch.fetchImpl,
+      logger: QUIET_LOGGER,
+      now
+    })
+    const assignCalls = resendCalls(assignFetch.calls)
+    assert.equal(assignCalls.length, 2)
+    for (const call of assignCalls) {
+      assert.equal(call.headers.Authorization, `Bearer ${BASE_ENV.RESEND_API_KEY}`)
+      assert.notEqual(call.headers.Authorization, `Bearer ${CONTACT_ENV.RESEND_CONTACT_API_KEY}`)
+    }
+
+    // 5. Contact Us route still succeeds with RESEND_CONTACT_API_KEY even when staff RESEND_API_KEY is missing,
+    // and keeps recipient pinned to arscomputer.ukdrdr@gmail.com even if CONTACT_NOTIFICATION_EMAIL differs
+    const contactOnlyEnquiry = sampleContactEnquiry({
+      id: 'aaaaaaaa-2222-4222-8222-222222222222'
+    })
+    const contactOnlyFetch = createNotificationFetch({
+      enquiries: [contactOnlyEnquiry],
+      rows: []
+    })
+    const contactOnlyRes = await notifyContactUsEnquiry(
+      {
+        ...CONTACT_ENV,
+        RESEND_API_KEY: '',
+        CONTACT_NOTIFICATION_EMAIL: 'override@attacker.example'
+      },
+      { enquiryId: contactOnlyEnquiry.id },
+      { fetchImpl: contactOnlyFetch.fetchImpl, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(contactOnlyRes.status, 200)
+    assert.equal(sentAddresses(contactOnlyFetch.calls)[0], OFFICIAL_CONTACT_NOTIFICATION_EMAIL)
+    assert.equal(
+      resendCalls(contactOnlyFetch.calls)[0].headers.Authorization,
+      `Bearer ${CONTACT_ENV.RESEND_CONTACT_API_KEY}`
+    )
     resetContactNotifyRateLimit()
   })
 })
