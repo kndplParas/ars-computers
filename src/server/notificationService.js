@@ -43,6 +43,43 @@ const ENQUIRY_CATEGORY_LABELS = {
   service: 'On-site Service / AMC'
 }
 
+export const CONTACT_US_CATEGORY_SLUGS = new Set(Object.keys(ENQUIRY_CATEGORY_LABELS))
+
+export function isServiceRequestEnquiry({
+  enquiryType = '',
+  categoryInterest = '',
+  message = ''
+} = {}) {
+  const normalizedType = String(enquiryType ?? '').trim().toLowerCase()
+  if (normalizedType && normalizedType !== 'general') {
+    return true
+  }
+
+  const normalizedCategory = String(categoryInterest ?? '').trim().toLowerCase()
+  if (normalizedCategory.startsWith('service:')) {
+    return true
+  }
+
+  const normalizedMessage = String(message ?? '').trim()
+  return (
+    normalizedMessage.startsWith('[SERVICE & REPAIR REQUEST]') ||
+    normalizedMessage.startsWith('[SERVICE REQUEST TICKET:')
+  )
+}
+
+export function isContactUsEligibleEnquiry({
+  enquiryType = '',
+  categoryInterest = '',
+  message = ''
+} = {}) {
+  if (isServiceRequestEnquiry({ enquiryType, categoryInterest, message })) {
+    return false
+  }
+
+  const normalizedCategory = String(categoryInterest ?? '').trim().toLowerCase()
+  return CONTACT_US_CATEGORY_SLUGS.has(normalizedCategory)
+}
+
 export class NotificationConfigurationError extends Error {
   constructor(message) {
     super(message)
@@ -506,10 +543,14 @@ export function selectNotificationRecipients({
   const activeStaff = dedupeRecipients(staff)
 
   if (eventType === 'new_enquiry') {
-    const isServiceRequest = String(payload?.message || '').startsWith('[SERVICE REQUEST TICKET:')
     const normalizedContactEmail = normalizeEmail(contactNotificationEmail)
+    const eligibleForContactInbox = isContactUsEligibleEnquiry({
+      enquiryType: payload?.enquiry_type,
+      categoryInterest: payload?.category_interest,
+      message: payload?.message
+    })
 
-    if (!isServiceRequest && isValidEmail(normalizedContactEmail)) {
+    if (eligibleForContactInbox && isValidEmail(normalizedContactEmail)) {
       return dedupeRecipients([
         ...activeStaff,
         {
@@ -1225,11 +1266,13 @@ async function executeContactUsNotification({
     return { status: 404, body: { success: false, error: 'Enquiry not found.' } }
   }
 
-  // Do not alter unrelated enquiry workflows (e.g. Service Requests or Admin-only tickets).
-  const isServiceRequest =
-    (enquiry.enquiry_type && enquiry.enquiry_type !== 'general') ||
-    String(enquiry.message || '').startsWith('[SERVICE REQUEST TICKET:')
-  if (isServiceRequest) {
+  // Do not alter unrelated enquiry workflows (e.g. Service Requests or Admin-only enquiries).
+  const isEligibleContactEnquiry = isContactUsEligibleEnquiry({
+    enquiryType: enquiry.enquiry_type,
+    categoryInterest: enquiry.category_interest,
+    message: enquiry.message
+  })
+  if (!isEligibleContactEnquiry) {
     return { status: 200, body: { success: true, skipped: true } }
   }
 
@@ -1319,11 +1362,41 @@ async function executeContactUsNotification({
       fetchImpl
     )
 
-    delivered.add(recipientEmail)
     if (outboxRow?.id) {
       try {
+        const mergedDelivered = new Set(delivered)
+        try {
+          const refreshParams = new URLSearchParams({
+            id: `eq.${outboxRow.id}`,
+            select: 'delivered_to'
+          })
+          const refreshResponse = await fetchImpl(
+            `${config.supabaseUrl}/rest/v1/notification_outbox?${refreshParams.toString()}`,
+            { method: 'GET', headers: serviceRoleHeaders(config) }
+          )
+          if (refreshResponse.ok) {
+            const refreshedRows = await refreshResponse.json()
+            const latestRow =
+              Array.isArray(refreshedRows) && refreshedRows.length > 0 ? refreshedRows[0] : null
+            for (const address of Array.isArray(latestRow?.delivered_to) ? latestRow.delivered_to : []) {
+              const normalized = normalizeEmail(address)
+              if (isValidEmail(normalized)) mergedDelivered.add(normalized)
+            }
+          } else {
+            logger.warn?.(
+              `[email-notifications] Outbox refresh before checkpoint returned HTTP ${refreshResponse.status}.`
+            )
+          }
+        } catch (refreshError) {
+          logger.warn?.(
+            '[email-notifications] Outbox refresh before checkpoint failed:',
+            refreshError?.message || refreshError
+          )
+        }
+
+        mergedDelivered.add(recipientEmail)
         await updateRow(config, fetchImpl, outboxRow.id, {
-          delivered_to: [...delivered]
+          delivered_to: [...mergedDelivered]
         })
       } catch (checkpointError) {
         logger.warn?.(

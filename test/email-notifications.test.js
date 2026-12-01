@@ -18,9 +18,12 @@ import {
   buildNewEnquiryEmail,
   buildNotificationEmailForRow,
   buildRecipientIdempotencyKey,
+  CONTACT_US_CATEGORY_SLUGS,
   dedupeRecipients,
   fetchActiveStaff,
   getNotificationConfig,
+  isContactUsEligibleEnquiry,
+  isServiceRequestEnquiry,
   isValidEmail,
   maskEmail,
   normalizeEmail,
@@ -1285,6 +1288,287 @@ describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () =>
     )
     assert.equal(throttledRes.status, 429)
     assert.ok(Number(throttledRes.headers.get('retry-after')) >= 1)
+    resetContactNotifyRateLimit()
+  })
+
+  test('excludes CustomerServiceRequestForm [SERVICE & REPAIR REQUEST] and Admin general enquiries from official Gmail', async () => {
+    resetContactNotifyRateLimit()
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+
+    const serviceFormId = '11111111-1111-4111-8111-111111111112'
+    const adminGeneralId = '22222222-2222-4222-8222-222222222223'
+    const legacyServiceId = '33333333-3333-4333-8333-333333333334'
+    const nonGeneralTypeId = '44444444-4444-4444-8444-444444444445'
+
+    const serviceFormPayload = {
+      id: serviceFormId,
+      enquiry_number: 'ARS-ENQ-01001',
+      name: 'Kiran Patel',
+      contact_info: '9876543211 | kiran@example.com',
+      enquiry_type: 'general',
+      category_interest: 'Service: Desktop Computer',
+      message: '[SERVICE & REPAIR REQUEST]\n• Ticket Ref: ARS-SR-20261201-1234\n• Problem Description:\nNo display on boot',
+      created_at: '2026-12-01T06:45:00.000Z'
+    }
+
+    const adminGeneralPayload = {
+      id: adminGeneralId,
+      enquiry_number: 'ARS-ENQ-01002',
+      name: 'Walk-in Client',
+      contact_info: '9876543212',
+      enquiry_type: 'general',
+      category_interest: 'General IT Hardware Enquiry',
+      message: 'Customer enquiry recorded by staff.',
+      created_at: '2026-12-01T06:45:00.000Z'
+    }
+
+    const legacyServicePayload = {
+      id: legacyServiceId,
+      enquiry_number: 'ARS-ENQ-01003',
+      name: 'Legacy Ticket',
+      contact_info: '9876543213',
+      enquiry_type: 'general',
+      category_interest: 'general',
+      message: '[SERVICE REQUEST TICKET: ARS-SR-99] Printer jam',
+      created_at: '2026-12-01T06:45:00.000Z'
+    }
+
+    const nonGeneralPayload = {
+      id: nonGeneralTypeId,
+      enquiry_number: 'ARS-ENQ-01004',
+      name: 'Quotation Client',
+      contact_info: '9876543214',
+      enquiry_type: 'quotation',
+      category_interest: 'general',
+      message: 'Need formal quotation for 10 monitors.',
+      created_at: '2026-12-01T06:45:00.000Z'
+    }
+
+    assert.equal(
+      isServiceRequestEnquiry({
+        enquiryType: serviceFormPayload.enquiry_type,
+        categoryInterest: serviceFormPayload.category_interest,
+        message: serviceFormPayload.message
+      }),
+      true
+    )
+    assert.equal(
+      isContactUsEligibleEnquiry({
+        enquiryType: adminGeneralPayload.enquiry_type,
+        categoryInterest: adminGeneralPayload.category_interest,
+        message: adminGeneralPayload.message
+      }),
+      false
+    )
+
+    const outboxRows = [serviceFormPayload, adminGeneralPayload, legacyServicePayload, nonGeneralPayload].map(
+      (item, index) =>
+        newEnquiryRow({
+          id: `55555555-5555-4555-8555-55555555555${index}`,
+          event_key: `new_enquiry:${item.id}`,
+          enquiry_id: item.id,
+          payload: {
+            enquiry_id: item.id,
+            enquiry_number: item.enquiry_number,
+            customer_name: item.name,
+            contact_info: item.contact_info,
+            category_interest: item.category_interest,
+            enquiry_type: item.enquiry_type,
+            message: item.message,
+            created_at: item.created_at
+          }
+        })
+    )
+
+    const { fetchImpl, calls } = createNotificationFetch({
+      enquiries: [serviceFormPayload, adminGeneralPayload, legacyServicePayload, nonGeneralPayload],
+      rows: outboxRows,
+      staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }]
+    })
+
+    // 1. Direct /api/contact/notify skips all four excluded sources
+    for (const id of [serviceFormId, adminGeneralId, legacyServiceId, nonGeneralTypeId]) {
+      const res = await worker.fetch(
+        new Request('https://arscomputer.com/api/contact/notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://arscomputer.com',
+            'CF-Connecting-IP': '198.51.100.77'
+          },
+          body: JSON.stringify({ enquiry_id: id })
+        }),
+        env,
+        {},
+        { fetchImpl, logger: QUIET_LOGGER, now }
+      )
+      assert.equal(res.status, 200)
+      const body = await res.json()
+      assert.equal(body.skipped, true)
+    }
+    assert.equal(resendCalls(calls).length, 0)
+
+    // 2. Cron processing notifies existing staff ONLY and never adds arscomputer.ukdrdr@gmail.com
+    const summary = await processNotificationOutbox(env, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(summary.sent, 4)
+    assert.equal(summary.emailsSent, 4)
+    assert.deepEqual(sentAddresses(calls), [
+      'head@example.com',
+      'head@example.com',
+      'head@example.com',
+      'head@example.com'
+    ])
+    assert.equal(sentAddresses(calls).includes('arscomputer.ukdrdr@gmail.com'), false)
+    resetContactNotifyRateLimit()
+  })
+
+  test('allows all legitimate Contact Us category slugs including service (without colon)', async () => {
+    resetContactNotifyRateLimit()
+    const expectedSlugs = [
+      'general',
+      'computer-laptop',
+      'pc-components',
+      'cctv',
+      'printer',
+      'biometric-machine',
+      'accessories',
+      'service'
+    ]
+    assert.deepEqual([...CONTACT_US_CATEGORY_SLUGS], expectedSlugs)
+
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+    const serviceSlugId = '66666666-6666-4666-8666-666666666661'
+
+    const contactServiceEnquiry = sampleContactEnquiry({
+      id: serviceSlugId,
+      enquiry_number: 'ARS-ENQ-01005',
+      enquiry_type: 'general',
+      category_interest: 'service',
+      message: 'Need annual AMC quotation for 12 office desktops.'
+    })
+
+    const outboxRow = newEnquiryRow({
+      id: '77777777-7777-4777-8777-777777777771',
+      event_key: `new_enquiry:${serviceSlugId}`,
+      enquiry_id: serviceSlugId,
+      payload: {
+        enquiry_id: serviceSlugId,
+        enquiry_number: contactServiceEnquiry.enquiry_number,
+        customer_name: contactServiceEnquiry.name,
+        contact_info: contactServiceEnquiry.contact_info,
+        category_interest: 'service',
+        message: contactServiceEnquiry.message,
+        created_at: contactServiceEnquiry.created_at
+      }
+    })
+
+    const { fetchImpl, calls, state } = createNotificationFetch({
+      enquiries: [contactServiceEnquiry],
+      rows: [outboxRow],
+      staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }]
+    })
+
+    // Direct /api/contact/notify sends to arscomputer.ukdrdr@gmail.com for Contact Us 'service' slug
+    const res = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'CF-Connecting-IP': '198.51.100.88'
+        },
+        body: JSON.stringify({ enquiry_id: serviceSlugId })
+      }),
+      env,
+      {},
+      { fetchImpl, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.success, true)
+    assert.notEqual(body.skipped, true)
+    assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com'])
+
+    // Cron retry handles remaining staff and skips already-delivered arscomputer.ukdrdr@gmail.com
+    await worker.scheduled({}, env, null, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com', 'head@example.com'])
+    assert.deepEqual([...state.rows[0].delivered_to].sort(), [
+      'arscomputer.ukdrdr@gmail.com',
+      'head@example.com'
+    ])
+    resetContactNotifyRateLimit()
+  })
+
+  test('merges concurrent delivered_to checkpoints safely without overwriting staff deliveries', async () => {
+    resetContactNotifyRateLimit()
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+    const outboxId = '88888888-8888-4888-8888-888888888881'
+
+    const enquiry = sampleContactEnquiry()
+    const outboxRow = newEnquiryRow({
+      id: outboxId,
+      event_key: `new_enquiry:${CONTACT_ENQUIRY_ID}`,
+      enquiry_id: CONTACT_ENQUIRY_ID,
+      delivered_to: []
+    })
+
+    const { fetchImpl, state } = createNotificationFetch({
+      enquiries: [enquiry],
+      rows: [outboxRow]
+    })
+
+    // Simulate cron checkpointing 'head@example.com' while Resend call is in flight
+    const overlappingFetch = async (url, options = {}) => {
+      const response = await fetchImpl(url, options)
+      if (new URL(url).hostname === 'api.resend.com') {
+        state.rows[0].delivered_to = ['head@example.com']
+      }
+      return response
+    }
+
+    const res = await notifyContactUsEnquiry(
+      env,
+      { enquiryId: CONTACT_ENQUIRY_ID },
+      { fetchImpl: overlappingFetch, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(res.status, 200)
+    assert.equal(res.body.success, true)
+    assert.deepEqual([...state.rows[0].delivered_to].sort(), [
+      'arscomputer.ukdrdr@gmail.com',
+      'head@example.com'
+    ])
+
+    // Also verify refresh failure + update failure remain non-fatal to the sent email response
+    const brokenCheckpointRow = newEnquiryRow({
+      id: '99999999-9999-4999-8999-999999999991',
+      event_key: 'new_enquiry:99999999-9999-4999-8999-999999999992',
+      enquiry_id: '99999999-9999-4999-8999-999999999992'
+    })
+    const brokenEnquiry = sampleContactEnquiry({
+      id: '99999999-9999-4999-8999-999999999992'
+    })
+    const { fetchImpl: baseBrokenFetch } = createNotificationFetch({
+      enquiries: [brokenEnquiry],
+      rows: [brokenCheckpointRow]
+    })
+    const failingCheckpointFetch = async (url, options = {}) => {
+      const parsed = new URL(url)
+      if (parsed.pathname === '/rest/v1/notification_outbox' && parsed.searchParams.has('id')) {
+        return jsonResponse({ message: 'Checkpoint glitch' }, 500)
+      }
+      return baseBrokenFetch(url, options)
+    }
+
+    const fallbackRes = await notifyContactUsEnquiry(
+      env,
+      { enquiryId: '99999999-9999-4999-8999-999999999992' },
+      { fetchImpl: failingCheckpointFetch, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(fallbackRes.status, 200)
+    assert.equal(fallbackRes.body.success, true)
     resetContactNotifyRateLimit()
   })
 })
