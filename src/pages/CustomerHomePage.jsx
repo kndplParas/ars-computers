@@ -262,6 +262,17 @@ function CustomerHomePage() {
 
         const payload = Array.isArray(data) ? data[0] : data
         setSubmittedEnquiryId(payload?.enquiry_number || null)
+
+        // Best-effort server-side Contact Us email notification; failure never undoes
+        // or blocks the saved enquiry (Worker cron retries via notification_outbox).
+        if (payload?.id) {
+          fetch('/api/contact/notify', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            keepalive: true,
+            body: JSON.stringify({ enquiry_id: payload.id })
+          }).catch(() => {})
+        }
       } else {
         // Graceful local handling when offline or unconfigured
         await new Promise(resolve => setTimeout(resolve, 400))

@@ -22,6 +22,26 @@ const MAX_ATTEMPTS = 5
 const RESEND_ENDPOINT = 'https://api.resend.com/emails'
 const EMAIL_PATTERN = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
 const MAX_EMAIL_LENGTH = 254
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const CONTACT_NOTIFY_MAX_BODY_BYTES = 2048
+const CONTACT_NOTIFY_RATE_WINDOW_MS = 60_000
+const CONTACT_NOTIFY_RATE_MAX_REQUESTS = 15
+const CONTACT_NOTIFY_RATE_MAX_KEYS = 1000
+export const OFFICIAL_CONTACT_NOTIFICATION_EMAIL = 'arscomputer.ukdrdr@gmail.com'
+
+const inFlightContactNotifications = new Map()
+const contactNotifyRateLimits = new Map()
+
+const ENQUIRY_CATEGORY_LABELS = {
+  general: 'General IT Inquiry',
+  'computer-laptop': 'Computer / Laptop',
+  'pc-components': 'PC Components & Hardware (CPU, RAM, GPU, etc.)',
+  cctv: 'CCTV & Security',
+  printer: 'Printer & Scanners',
+  'biometric-machine': 'Biometric Machine',
+  accessories: 'Computer Accessories',
+  service: 'On-site Service / AMC'
+}
 
 export class NotificationConfigurationError extends Error {
   constructor(message) {
@@ -110,12 +130,15 @@ export function getNotificationConfig(env = {}) {
     provider = 'cloudflare'
   }
 
+  const contactNotificationEmail = normalizeEmail(env.CONTACT_NOTIFICATION_EMAIL || '')
+
   return {
     configured: Boolean(supabaseUrl && serviceRoleKey && provider && emailFrom),
     supabaseUrl,
     serviceRoleKey,
     resendApiKey,
     emailFrom,
+    contactNotificationEmail: isValidEmail(contactNotificationEmail) ? contactNotificationEmail : '',
     cloudflareBinding,
     provider,
     appBaseUrl: String(env.APP_BASE_URL || DEFAULT_APP_BASE_URL).replace(/\/+$/, ''),
@@ -226,13 +249,57 @@ function emailShell({ heading, intro, details, message, actionUrl, actionLabel, 
 </html>`
 }
 
+export function parseEnquiryContactInfo(contactInfo) {
+  const raw = String(contactInfo ?? '').trim()
+  if (!raw) return { phone: '', email: '' }
+
+  let phone = ''
+  let email = ''
+  const unknown = []
+
+  for (const part of raw.split('|')) {
+    const segment = part.trim()
+    if (!segment) continue
+
+    if (!email && isValidEmail(segment)) {
+      email = normalizeEmail(segment)
+      continue
+    }
+
+    const digits = segment.replaceAll(/[^0-9]/g, '')
+    if (!phone && /^[0-9+()\-\s.]+$/.test(segment) && digits.length >= 10 && digits.length <= 15) {
+      phone = segment
+      continue
+    }
+
+    unknown.push(segment)
+  }
+
+  return {
+    phone: phone || (!email && unknown.length > 0 ? unknown.join(' | ') : ''),
+    email
+  }
+}
+
+export function formatEnquiryCategoryLabel(categoryInterest) {
+  const raw = String(categoryInterest ?? '').trim()
+  if (!raw) return 'General enquiry'
+  return ENQUIRY_CATEGORY_LABELS[raw.toLowerCase()] || raw
+}
+
+function sanitizeHeaderText(value) {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim()
+}
+
 export function buildNewEnquiryEmail({ payload = {}, appBaseUrl = DEFAULT_APP_BASE_URL }) {
-  const reference = enquiryReference(payload)
+  const reference = sanitizeHeaderText(enquiryReference(payload))
   const customerName = payload.customer_name || 'Customer'
+  const { phone, email } = parseEnquiryContactInfo(payload.contact_info)
+  const categoryLabel = formatEnquiryCategoryLabel(payload.category_interest)
   const submittedAt = formatIstDateTime(payload.created_at)
   const actionUrl = buildAdminEnquiryUrl(appBaseUrl, payload.enquiry_id)
 
-  const subject = `[ARS Computers] New enquiry ${reference} requires review`
+  const subject = sanitizeHeaderText(`[ARS Computers] New enquiry ${reference} requires review`)
 
   const text = [
     'A new customer enquiry requires review.',
@@ -240,8 +307,9 @@ export function buildNewEnquiryEmail({ payload = {}, appBaseUrl = DEFAULT_APP_BA
     'Notification type: New website enquiry',
     `Enquiry reference: ${reference}`,
     `Customer name: ${customerName}`,
-    `Contact number / email: ${payload.contact_info || 'Not provided'}`,
-    `Enquiry type: ${payload.category_interest || 'General enquiry'}`,
+    `Phone number: ${phone || 'Not provided'}`,
+    `Email address: ${email || 'Not provided'}`,
+    `Enquiry subject / category: ${categoryLabel}`,
     `Submitted: ${submittedAt}`,
     '',
     'Customer message / details:',
@@ -259,8 +327,9 @@ export function buildNewEnquiryEmail({ payload = {}, appBaseUrl = DEFAULT_APP_BA
       { label: 'Notification type', value: 'New website enquiry' },
       { label: 'Enquiry reference', value: reference },
       { label: 'Customer name', value: customerName },
-      { label: 'Contact number / email', value: payload.contact_info || 'Not provided' },
-      { label: 'Enquiry type', value: payload.category_interest || 'General enquiry' },
+      { label: 'Phone number', value: phone || 'Not provided' },
+      { label: 'Email address', value: email || 'Not provided' },
+      { label: 'Enquiry subject / category', value: categoryLabel },
       { label: 'Submitted', value: submittedAt }
     ],
     message: payload.message || 'No message provided.',
@@ -428,10 +497,31 @@ export async function fetchActiveStaff(config, fetchImpl = fetch) {
  * - enquiry_reassigned: same, but the previous assignee is excluded unless
  *   they are also the new assignee.
  */
-export function selectNotificationRecipients({ eventType, payload = {}, staff = [] }) {
+export function selectNotificationRecipients({
+  eventType,
+  payload = {},
+  staff = [],
+  contactNotificationEmail = ''
+}) {
   const activeStaff = dedupeRecipients(staff)
 
   if (eventType === 'new_enquiry') {
+    const isServiceRequest = String(payload?.message || '').startsWith('[SERVICE REQUEST TICKET:')
+    const normalizedContactEmail = normalizeEmail(contactNotificationEmail)
+
+    if (!isServiceRequest && isValidEmail(normalizedContactEmail)) {
+      return dedupeRecipients([
+        ...activeStaff,
+        {
+          id: 'official-contact-inbox',
+          email: normalizedContactEmail,
+          full_name: 'ARS Computers Official Inbox',
+          role: 'contact_inbox',
+          is_active: true
+        }
+      ])
+    }
+
     return activeStaff
   }
 
@@ -788,7 +878,8 @@ export async function processNotificationOutbox(env = {}, deps = {}) {
       recipients = selectNotificationRecipients({
         eventType: claimed.event_type,
         payload: claimed.payload || {},
-        staff
+        staff,
+        contactNotificationEmail: config.contactNotificationEmail
       })
     } catch (error) {
       summary.failed += 1
@@ -994,8 +1085,426 @@ export async function sendTestNotification(env = {}, deps = {}) {
   }
 }
 
+/**
+ * Immediately sends an email notification to the official Contact Us inbox
+ * (arscomputer.ukdrdr@gmail.com) after a Contact Us enquiry has been persisted
+ * in Supabase. Reads the authoritative enquiry record from Supabase via the
+ * service role, checks outbox delivered_to for idempotency, and sends via
+ * Resend with a deterministic Idempotency-Key so retries or concurrent cron
+ * runs never trigger duplicate emails or lose the saved enquiry.
+ */
+function isLocalHostname(hostname) {
+  return hostname === 'localhost' || hostname === '127.0.0.1'
+}
+
+export function validateContactNotifyOrigin(request, appBaseUrl = DEFAULT_APP_BASE_URL) {
+  const fetchSite = String(request.headers.get('sec-fetch-site') || '').trim().toLowerCase()
+  if (fetchSite === 'cross-site') {
+    return false
+  }
+
+  let requestUrl
+  try {
+    requestUrl = new URL(request.url)
+  } catch {
+    return false
+  }
+
+  const allowedOrigins = new Set([
+    requestUrl.origin,
+    'https://arscomputer.com',
+    'https://www.arscomputer.com'
+  ])
+
+  try {
+    allowedOrigins.add(new URL(appBaseUrl || DEFAULT_APP_BASE_URL).origin)
+  } catch {
+    // Ignore malformed optional appBaseUrl; defaults remain enforced.
+  }
+
+  const isAllowedOriginUrl = (candidateOrigin) => {
+    try {
+      const parsed = new URL(candidateOrigin)
+      if (allowedOrigins.has(parsed.origin)) return true
+      if (isLocalHostname(requestUrl.hostname) && isLocalHostname(parsed.hostname)) {
+        return true
+      }
+      return false
+    } catch {
+      return false
+    }
+  }
+
+  const originHeader = request.headers.get('origin')
+  if (originHeader !== null) {
+    const trimmedOrigin = originHeader.trim()
+    if (!trimmedOrigin || trimmedOrigin === 'null') return false
+    return isAllowedOriginUrl(trimmedOrigin)
+  }
+
+  const refererHeader = request.headers.get('referer')
+  if (refererHeader !== null) {
+    const trimmedReferer = refererHeader.trim()
+    if (!trimmedReferer) return false
+    return isAllowedOriginUrl(trimmedReferer)
+  }
+
+  return true
+}
+
+function checkContactNotifyRateLimit(clientKey, nowMs) {
+  // Prune expired buckets when approaching capacity so memory stays bounded.
+  if (contactNotifyRateLimits.size >= CONTACT_NOTIFY_RATE_MAX_KEYS) {
+    for (const [key, bucket] of contactNotifyRateLimits.entries()) {
+      if (nowMs - bucket.windowStart >= CONTACT_NOTIFY_RATE_WINDOW_MS) {
+        contactNotifyRateLimits.delete(key)
+      }
+    }
+    if (contactNotifyRateLimits.size >= CONTACT_NOTIFY_RATE_MAX_KEYS) {
+      const oldestKey = contactNotifyRateLimits.keys().next().value
+      if (oldestKey !== undefined) contactNotifyRateLimits.delete(oldestKey)
+    }
+  }
+
+  const existing = contactNotifyRateLimits.get(clientKey)
+  if (!existing || nowMs - existing.windowStart >= CONTACT_NOTIFY_RATE_WINDOW_MS) {
+    contactNotifyRateLimits.set(clientKey, { windowStart: nowMs, count: 1 })
+    return { allowed: true, retryAfterSeconds: 0 }
+  }
+
+  if (existing.count >= CONTACT_NOTIFY_RATE_MAX_REQUESTS) {
+    const remainingMs = CONTACT_NOTIFY_RATE_WINDOW_MS - (nowMs - existing.windowStart)
+    return {
+      allowed: false,
+      retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1000))
+    }
+  }
+
+  existing.count += 1
+  return { allowed: true, retryAfterSeconds: 0 }
+}
+
+async function executeContactUsNotification({
+  normalizedEnquiryId,
+  config,
+  recipientEmail,
+  fetchImpl,
+  logger,
+  now
+}) {
+  // 1. Verify the enquiry exists in Supabase and retrieve authoritative fields.
+  const enquiryParams = new URLSearchParams({
+    id: `eq.${normalizedEnquiryId}`,
+    select: 'id,enquiry_number,name,contact_info,category_interest,message,created_at,enquiry_type'
+  })
+
+  let enquiryResponse
+  try {
+    enquiryResponse = await fetchImpl(
+      `${config.supabaseUrl}/rest/v1/enquiries?${enquiryParams.toString()}`,
+      { method: 'GET', headers: serviceRoleHeaders(config) }
+    )
+  } catch (error) {
+    logger.error?.(
+      '[email-notifications] Contact Us enquiry lookup failed:',
+      error?.message || error
+    )
+    return { status: 503, body: { success: false, error: 'Unable to verify enquiry record.' } }
+  }
+
+  if (!enquiryResponse.ok) {
+    return {
+      status: 503,
+      body: { success: false, error: `Unable to verify enquiry record (HTTP ${enquiryResponse.status}).` }
+    }
+  }
+
+  const enquiryRows = await enquiryResponse.json()
+  const enquiry = Array.isArray(enquiryRows) && enquiryRows.length > 0 ? enquiryRows[0] : null
+  if (!enquiry) {
+    return { status: 404, body: { success: false, error: 'Enquiry not found.' } }
+  }
+
+  // Do not alter unrelated enquiry workflows (e.g. Service Requests or Admin-only tickets).
+  const isServiceRequest =
+    (enquiry.enquiry_type && enquiry.enquiry_type !== 'general') ||
+    String(enquiry.message || '').startsWith('[SERVICE REQUEST TICKET:')
+  if (isServiceRequest) {
+    return { status: 200, body: { success: true, skipped: true } }
+  }
+
+  if (enquiry.created_at) {
+    const createdAtMs = new Date(enquiry.created_at).getTime()
+    const maxAgeMs = config.maxAgeHours * 60 * 60 * 1000
+    if (Number.isFinite(createdAtMs) && now.getTime() - createdAtMs > maxAgeMs) {
+      return { status: 400, body: { success: false, error: 'Notification window expired.' } }
+    }
+  }
+
+  // 2. Fail-closed check on notification_outbox for prior delivery to prevent duplicates.
+  const eventKey = `new_enquiry:${enquiry.id}`
+  let outboxRow = null
+  try {
+    const outboxParams = new URLSearchParams({
+      event_key: `eq.${eventKey}`,
+      select: 'id,event_key,event_type,status,delivered_to,payload'
+    })
+    const outboxResponse = await fetchImpl(
+      `${config.supabaseUrl}/rest/v1/notification_outbox?${outboxParams.toString()}`,
+      { method: 'GET', headers: serviceRoleHeaders(config) }
+    )
+    if (!outboxResponse.ok) {
+      return {
+        status: 503,
+        body: { success: false, error: 'Unable to verify notification outbox state.' }
+      }
+    }
+    const outboxRows = await outboxResponse.json()
+    outboxRow = Array.isArray(outboxRows) && outboxRows.length > 0 ? outboxRows[0] : null
+  } catch (error) {
+    logger.warn?.(
+      '[email-notifications] Outbox check failed during Contact Us notify:',
+      error?.message || error
+    )
+    return {
+      status: 503,
+      body: { success: false, error: 'Unable to verify notification outbox state.' }
+    }
+  }
+
+  const delivered = new Set(
+    (Array.isArray(outboxRow?.delivered_to) ? outboxRow.delivered_to : [])
+      .map(normalizeEmail)
+      .filter(isValidEmail)
+  )
+
+  if (delivered.has(recipientEmail)) {
+    return {
+      status: 200,
+      body: {
+        success: true,
+        alreadySent: true,
+        recipient: maskEmail(recipientEmail)
+      }
+    }
+  }
+
+  // Build identical payload to processNotificationOutbox so Resend Idempotency-Key
+  // matches seamlessly across immediate delivery and cron retries.
+  const payload = outboxRow?.payload && typeof outboxRow.payload === 'object'
+    ? outboxRow.payload
+    : {
+        enquiry_id: enquiry.id,
+        enquiry_number: enquiry.enquiry_number,
+        customer_name: enquiry.name,
+        contact_info: enquiry.contact_info,
+        category_interest: enquiry.category_interest,
+        message: enquiry.message,
+        created_at: enquiry.created_at
+      }
+
+  const email = buildNewEnquiryEmail({ payload, appBaseUrl: config.appBaseUrl })
+  const idempotencyKey = await buildRecipientIdempotencyKey(eventKey, recipientEmail)
+
+  try {
+    const result = await sendNotificationEmail(
+      config,
+      {
+        to: recipientEmail,
+        subject: email.subject,
+        text: email.text,
+        html: email.html,
+        idempotencyKey
+      },
+      fetchImpl
+    )
+
+    delivered.add(recipientEmail)
+    if (outboxRow?.id) {
+      try {
+        await updateRow(config, fetchImpl, outboxRow.id, {
+          delivered_to: [...delivered]
+        })
+      } catch (checkpointError) {
+        logger.warn?.(
+          '[email-notifications] Contact Us delivered checkpoint failed:',
+          checkpointError?.message || checkpointError
+        )
+      }
+    }
+
+    logger.info?.('[email-notifications] Contact Us notification sent.', {
+      eventKey,
+      provider: result.provider,
+      recipient: maskEmail(recipientEmail)
+    })
+
+    return {
+      status: 200,
+      body: {
+        success: true,
+        provider: result.provider,
+        messageId: result.messageId || null,
+        recipient: maskEmail(recipientEmail)
+      }
+    }
+  } catch (error) {
+    const safeError = String(error?.message || 'Email delivery failed.')
+      .replaceAll(recipientEmail, maskEmail(recipientEmail))
+      .slice(0, 500)
+
+    logger.error?.('[email-notifications] Contact Us notification failed:', {
+      eventKey,
+      recipient: maskEmail(recipientEmail),
+      error: safeError
+    })
+
+    return {
+      status: 502,
+      body: {
+        success: false,
+        error: 'Unable to send notification right now. Enquiry remains saved.'
+      }
+    }
+  }
+}
+
+export async function notifyContactUsEnquiry(env = {}, { enquiryId } = {}, deps = {}) {
+  const fetchImpl = deps.fetchImpl || fetch
+  const logger = deps.logger || console
+  const now =
+    deps.now instanceof Date
+      ? deps.now
+      : typeof deps.now === 'function'
+        ? deps.now()
+        : new Date()
+
+  const normalizedEnquiryId = String(enquiryId ?? '').trim()
+  if (!UUID_PATTERN.test(normalizedEnquiryId)) {
+    return { status: 400, body: { success: false, error: 'Valid enquiry_id is required.' } }
+  }
+
+  const config = getNotificationConfig(env)
+  const recipientEmail = normalizeEmail(
+    config.contactNotificationEmail || OFFICIAL_CONTACT_NOTIFICATION_EMAIL
+  )
+
+  if (!config.configured || !isValidEmail(recipientEmail)) {
+    logger.warn?.(
+      '[email-notifications] Contact Us notification skipped: email provider is not configured.'
+    )
+    return {
+      status: 503,
+      body: { success: false, error: 'Email notification provider is not configured.' }
+    }
+  }
+
+  // Coalesce concurrent identical requests within the same isolate so duplicate
+  // button clicks or overlapping triggers never emit parallel Resend calls.
+  const inFlightKey = `${normalizedEnquiryId}:${recipientEmail}`
+  const existingFlight = inFlightContactNotifications.get(inFlightKey)
+  if (existingFlight) {
+    return existingFlight
+  }
+
+  const flight = executeContactUsNotification({
+    normalizedEnquiryId,
+    config,
+    recipientEmail,
+    fetchImpl,
+    logger,
+    now
+  }).finally(() => {
+    inFlightContactNotifications.delete(inFlightKey)
+  })
+
+  inFlightContactNotifications.set(inFlightKey, flight)
+  return flight
+}
+
+export async function handleContactNotifyRequest(request, env = {}, deps = {}) {
+  if (request.method !== 'POST') {
+    return {
+      status: 405,
+      headers: { Allow: 'POST' },
+      body: { success: false, error: 'Method not allowed.' }
+    }
+  }
+
+  const config = getNotificationConfig(env)
+  if (!validateContactNotifyOrigin(request, config.appBaseUrl)) {
+    return {
+      status: 403,
+      body: { success: false, error: 'Forbidden origin.' }
+    }
+  }
+
+  const now =
+    deps.now instanceof Date
+      ? deps.now
+      : typeof deps.now === 'function'
+        ? deps.now()
+        : new Date()
+  const clientIp =
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-real-ip') ||
+    'unknown'
+  const rateCheck = checkContactNotifyRateLimit(clientIp, now.getTime())
+  if (!rateCheck.allowed) {
+    return {
+      status: 429,
+      headers: { 'Retry-After': String(rateCheck.retryAfterSeconds) },
+      body: { success: false, error: 'Too many notification requests. Please try again shortly.' }
+    }
+  }
+
+  const contentLengthHeader = request.headers.get('content-length')
+  if (contentLengthHeader !== null) {
+    const contentLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(contentLength) && contentLength > CONTACT_NOTIFY_MAX_BODY_BYTES) {
+      return { status: 413, body: { success: false, error: 'Payload too large.' } }
+    }
+  }
+
+  let rawBody = ''
+  try {
+    rawBody = await request.text()
+  } catch {
+    return { status: 400, body: { success: false, error: 'Invalid request body.' } }
+  }
+
+  if (new TextEncoder().encode(rawBody).length > CONTACT_NOTIFY_MAX_BODY_BYTES) {
+    return { status: 413, body: { success: false, error: 'Payload too large.' } }
+  }
+
+  let body
+  try {
+    body = rawBody ? JSON.parse(rawBody) : {}
+  } catch {
+    return { status: 400, body: { success: false, error: 'Invalid JSON payload.' } }
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return { status: 400, body: { success: false, error: 'Invalid request body.' } }
+  }
+
+  return notifyContactUsEnquiry(
+    env,
+    { enquiryId: body.enquiry_id || body.enquiryId },
+    deps
+  )
+}
+
+export function resetContactNotifyRateLimit() {
+  contactNotifyRateLimits.clear()
+}
+
 export const notificationInternals = {
   MAX_ATTEMPTS,
   DEFAULT_BATCH_LIMIT,
-  DEFAULT_MAX_AGE_HOURS
+  DEFAULT_MAX_AGE_HOURS,
+  CONTACT_NOTIFY_MAX_BODY_BYTES,
+  CONTACT_NOTIFY_RATE_WINDOW_MS,
+  CONTACT_NOTIFY_RATE_MAX_REQUESTS,
+  OFFICIAL_CONTACT_NOTIFICATION_EMAIL
 }

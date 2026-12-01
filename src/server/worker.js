@@ -13,6 +13,7 @@
 import { handleCustomerAttachmentDownload } from './shareAttachmentHandler.js'
 import {
   NotificationConfigurationError,
+  handleContactNotifyRequest,
   processNotificationOutbox,
   sendTestNotification
 } from './notificationService.js'
@@ -22,12 +23,14 @@ import {
   handleTrackingOtpVerify
 } from './trackingOtpService.js'
 
-function jsonResponse(body, status = 200) {
+function jsonResponse(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      'Cache-Control': 'no-store, private'
+      'Cache-Control': 'no-store, private',
+      'X-Content-Type-Options': 'nosniff',
+      ...extraHeaders
     }
   })
 }
@@ -51,7 +54,7 @@ function isAuthorizedNotificationRequest(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, _ctx, deps = {}) {
     const url = new URL(request.url)
 
     // Route: notification outbox processing / safe test (token protected)
@@ -84,6 +87,14 @@ export default {
         console.error('[email-notifications] Manual notification route failed:', error?.message || error)
         return jsonResponse({ success: false, error: message }, 503)
       }
+    }
+
+    // Route: /api/contact/notify — server-side Contact Us email notification.
+    // Enforces method, origin, payload size, IP rate limit, UUID validation,
+    // and outbox + Resend idempotency without exposing credentials.
+    if (url.pathname === '/api/contact/notify') {
+      const result = await handleContactNotifyRequest(request, env, deps)
+      return jsonResponse(result.body, result.status, result.headers)
     }
 
     // Route: /api/tracking/* — customer OTP + sanitized enquiry tracking.
@@ -192,8 +203,8 @@ export default {
     return env.ASSETS.fetch(request)
   },
 
-  async scheduled(_event, env, ctx) {
-    const task = processNotificationOutbox(env).catch((error) => {
+  async scheduled(_event, env, ctx, deps = {}) {
+    const task = processNotificationOutbox(env, deps).catch((error) => {
       console.error(
         '[email-notifications] Scheduled notification processing failed:',
         error?.message || error

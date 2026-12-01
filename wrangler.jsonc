@@ -10,6 +10,9 @@
     "not_found_handling": "single-page-application",
     "html_handling": "auto-trailing-slash"
   },
+  "vars": {
+    "CONTACT_NOTIFICATION_EMAIL": "arscomputer.ukdrdr@gmail.com"
+  },
   "triggers": {
     "crons": ["* * * * *"]
   }

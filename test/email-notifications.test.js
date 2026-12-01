@@ -24,7 +24,10 @@ import {
   isValidEmail,
   maskEmail,
   normalizeEmail,
+  notifyContactUsEnquiry,
+  OFFICIAL_CONTACT_NOTIFICATION_EMAIL,
   processNotificationOutbox,
+  resetContactNotifyRateLimit,
   resolvePrimaryRecipient,
   selectNotificationRecipients,
   sendNotificationEmail
@@ -88,6 +91,7 @@ function applyFilters(rows, parsed) {
 function createNotificationFetch({
   rows = [],
   staff = [],
+  enquiries = [],
   sendResolver = () => ({ status: 200, body: { id: 'email-test-id' } })
 } = {}) {
   const calls = []
@@ -97,7 +101,8 @@ function createNotificationFetch({
       payload: row.payload ? { ...row.payload } : {},
       delivered_to: Array.isArray(row.delivered_to) ? [...row.delivered_to] : []
     })),
-    staff: staff.map((person) => ({ ...person }))
+    staff: staff.map((person) => ({ ...person })),
+    enquiries: enquiries.map((item) => ({ ...item }))
   }
 
   const fetchImpl = async (url, options = {}) => {
@@ -108,6 +113,10 @@ function createNotificationFetch({
 
     if (parsed.pathname === '/rest/v1/admin_users' && method === 'GET') {
       return jsonResponse(applyFilters(state.staff, parsed))
+    }
+
+    if (parsed.pathname === '/rest/v1/enquiries' && method === 'GET') {
+      return jsonResponse(applyFilters(state.enquiries, parsed))
     }
 
     if (parsed.pathname === '/rest/v1/notification_outbox' && method === 'GET') {
@@ -857,5 +866,425 @@ describe('Additive database migration invariants', () => {
     }
     assert.match(realtimeMigration, /ALTER PUBLICATION supabase_realtime ADD TABLE/)
     assert.doesNotMatch(realtimeMigration, /DROP TABLE|DELETE FROM|TRUNCATE/i)
+  })
+})
+
+describe('Contact Us email notifications to arscomputer.ukdrdr@gmail.com', () => {
+  const CONTACT_ENQUIRY_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
+
+  function sampleContactEnquiry(overrides = {}) {
+    return {
+      id: CONTACT_ENQUIRY_ID,
+      enquiry_number: 'ARS-ENQ-00999',
+      name: 'Rohit Sharma',
+      contact_info: '9876543210 | rohit@example.com',
+      category_interest: 'pc-components',
+      message: 'Looking for Ryzen 7 workstation quote with 32GB RAM.',
+      created_at: '2026-12-01T06:45:00.000Z',
+      enquiry_type: 'general',
+      ...overrides
+    }
+  }
+
+  test('renders separate phone, email, readable subject/category, message, and IST timestamp', () => {
+    const email = buildNewEnquiryEmail({
+      appBaseUrl: 'https://arscomputer.com',
+      payload: {
+        enquiry_id: CONTACT_ENQUIRY_ID,
+        enquiry_number: 'ARS-ENQ-00999',
+        customer_name: 'Rohit Sharma',
+        contact_info: '9876543210 | rohit@example.com',
+        category_interest: 'pc-components',
+        message: 'Looking for Ryzen 7 workstation quote with 32GB RAM.',
+        created_at: '2026-12-01T06:45:00.000Z'
+      }
+    })
+
+    assert.match(email.text, /Customer name: Rohit Sharma/)
+    assert.match(email.text, /Phone number: 9876543210/)
+    assert.match(email.text, /Email address: rohit@example\.com/)
+    assert.match(email.text, /Enquiry subject \/ category: PC Components & Hardware/)
+    assert.match(email.text, /Looking for Ryzen 7 workstation quote with 32GB RAM\./)
+    assert.match(email.text, /Submitted: .*IST/)
+    assert.match(email.html, /Phone number/)
+    assert.match(email.html, /Email address/)
+    assert.match(email.html, /PC Components &amp; Hardware/)
+  })
+
+  test('sends Contact Us notification to arscomputer.ukdrdr@gmail.com and deduplicates across retries and cron', async () => {
+    const enquiry = sampleContactEnquiry()
+    const outboxRow = newEnquiryRow({
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      event_key: `new_enquiry:${CONTACT_ENQUIRY_ID}`,
+      enquiry_id: CONTACT_ENQUIRY_ID,
+      payload: {
+        enquiry_id: CONTACT_ENQUIRY_ID,
+        enquiry_number: enquiry.enquiry_number,
+        customer_name: enquiry.name,
+        contact_info: enquiry.contact_info,
+        category_interest: enquiry.category_interest,
+        message: enquiry.message,
+        created_at: enquiry.created_at
+      }
+    })
+
+    const { fetchImpl, calls, state } = createNotificationFetch({
+      enquiries: [enquiry],
+      rows: [outboxRow],
+      staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }]
+    })
+
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+
+    // 1. Immediate notification on Contact Us submission
+    const first = await notifyContactUsEnquiry(env, { enquiryId: CONTACT_ENQUIRY_ID }, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(first.status, 200)
+    assert.equal(first.body.success, true)
+    assert.equal(resendCalls(calls).length, 1)
+    assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com'])
+    assert.ok(state.rows[0].delivered_to.includes('arscomputer.ukdrdr@gmail.com'))
+
+    // 2. Retry / duplicate trigger does not re-send
+    const second = await notifyContactUsEnquiry(env, { enquiryId: CONTACT_ENQUIRY_ID }, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(second.status, 200)
+    assert.equal(second.body.alreadySent, true)
+    assert.equal(resendCalls(calls).length, 1)
+
+    // 3. Subsequent cron run notifies staff only and skips already-delivered arscomputer.ukdrdr@gmail.com
+    const cronSummary = await processNotificationOutbox(env, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(cronSummary.sent, 1)
+    assert.equal(cronSummary.emailsSent, 1)
+    assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com', 'head@example.com'])
+  })
+
+  test('skips service_request enquiries and handles provider failure without losing saved enquiry', async () => {
+    const serviceEnquiry = sampleContactEnquiry({
+      enquiry_type: 'service_request',
+      message: '[SERVICE REQUEST TICKET: ARS-SR-1] Needs repair'
+    })
+    const contactEnquiry = sampleContactEnquiry({
+      id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'
+    })
+
+    const { fetchImpl, calls, state } = createNotificationFetch({
+      enquiries: [serviceEnquiry, contactEnquiry],
+      sendResolver: () => ({ status: 500, body: { message: 'Provider down' } })
+    })
+
+    const skipped = await notifyContactUsEnquiry(
+      BASE_ENV,
+      { enquiryId: CONTACT_ENQUIRY_ID },
+      { fetchImpl, logger: QUIET_LOGGER, now: new Date('2026-12-01T06:45:05.000Z') }
+    )
+    assert.equal(skipped.status, 200)
+    assert.equal(skipped.body.skipped, true)
+    assert.equal(resendCalls(calls).length, 0)
+
+    const failed = await notifyContactUsEnquiry(
+      BASE_ENV,
+      { enquiryId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' },
+      { fetchImpl, logger: QUIET_LOGGER, now: new Date('2026-12-01T06:45:05.000Z') }
+    )
+    assert.equal(failed.status, 502)
+    assert.equal(failed.body.success, false)
+    assert.equal(state.enquiries.length, 2)
+  })
+
+  test('validates UUID, rejects GET on /api/contact/notify, and keeps frontend free of credentials', async () => {
+    const getRes = await worker.fetch(new Request('https://example.com/api/contact/notify', { method: 'GET' }), {})
+    assert.equal(getRes.status, 405)
+
+    const badPostRes = await worker.fetch(
+      new Request('https://example.com/api/contact/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enquiry_id: 'not-a-uuid' })
+      }),
+      BASE_ENV
+    )
+    assert.equal(badPostRes.status, 400)
+
+    const wrangler = fs.readFileSync(path.join(projectRoot, 'wrangler.jsonc'), 'utf8')
+    assert.match(wrangler, /"CONTACT_NOTIFICATION_EMAIL"\s*:\s*"arscomputer\.ukdrdr@gmail\.com"/)
+
+    const homeCode = fs.readFileSync(path.join(projectRoot, 'src', 'pages', 'CustomerHomePage.jsx'), 'utf8')
+    assert.match(homeCode, /fetch\('\/api\/contact\/notify'/)
+    assert.doesNotMatch(homeCode, /RESEND_API_KEY|SMTP|gmail.*password|app.*password/i)
+  })
+
+  test('Worker fetch + scheduled end-to-end integration with mocked Supabase and Resend', async () => {
+    resetContactNotifyRateLimit()
+    const enquiry = sampleContactEnquiry()
+    const outboxRow = newEnquiryRow({
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      event_key: `new_enquiry:${CONTACT_ENQUIRY_ID}`,
+      enquiry_id: CONTACT_ENQUIRY_ID,
+      payload: {
+        enquiry_id: CONTACT_ENQUIRY_ID,
+        enquiry_number: enquiry.enquiry_number,
+        customer_name: enquiry.name,
+        contact_info: enquiry.contact_info,
+        category_interest: enquiry.category_interest,
+        message: enquiry.message,
+        created_at: enquiry.created_at
+      }
+    })
+
+    let providerHealthy = false
+    const { fetchImpl, calls, state } = createNotificationFetch({
+      enquiries: [enquiry],
+      rows: [outboxRow],
+      staff: [{ id: 'u1', email: 'head@example.com', full_name: 'Head', role: 'superadmin', is_active: true }],
+      sendResolver: (payload) => {
+        if (!providerHealthy) {
+          return { status: 500, body: { message: 'Temporary Resend failure' } }
+        }
+        return { status: 200, body: { id: `resend-${payload.to[0]}` } }
+      }
+    })
+
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+
+    // 1. Initial Worker POST fails at Resend: enquiry & outbox remain intact
+    const failedRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'Sec-Fetch-Site': 'same-origin',
+          'CF-Connecting-IP': '203.0.113.10'
+        },
+        body: JSON.stringify({
+          enquiry_id: CONTACT_ENQUIRY_ID,
+          // Client-supplied recipient/content must be completely ignored by Worker
+          to: 'attacker@evil.example',
+          subject: 'Injected subject',
+          html: '<p>Fake</p>'
+        })
+      }),
+      env,
+      {},
+      { fetchImpl, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(failedRes.status, 502)
+    assert.equal(failedRes.headers.get('cache-control'), 'no-store, private')
+    assert.equal(failedRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.equal(state.enquiries.length, 1)
+    assert.equal(state.rows[0].status, 'pending')
+
+    // 2. Provider recovers -> Worker cron processes outbox, notifies arscomputer.ukdrdr@gmail.com and staff
+    providerHealthy = true
+    await worker.scheduled({}, env, null, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(state.rows[0].status, 'sent')
+    assert.deepEqual(sentAddresses(calls), [
+      'arscomputer.ukdrdr@gmail.com',
+      'head@example.com',
+      'arscomputer.ukdrdr@gmail.com'
+    ])
+
+    // Check Resend email content matches authoritative enquiry record, never injected body
+    const successfulResendCall = resendCalls(calls)[2]
+    const sentPayload = JSON.parse(successfulResendCall.body)
+    assert.equal(sentPayload.to[0], 'arscomputer.ukdrdr@gmail.com')
+    assert.doesNotMatch(sentPayload.subject, /Injected subject/)
+    assert.match(sentPayload.text, /Rohit Sharma/)
+    assert.match(sentPayload.text, /9876543210/)
+    assert.match(sentPayload.text, /rohit@example\.com/)
+
+    // 3. Subsequent Worker POST & cron runs do not emit duplicate emails
+    const retryRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'CF-Connecting-IP': '203.0.113.10'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+      }),
+      env,
+      {},
+      { fetchImpl, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(retryRes.status, 200)
+    const retryBody = await retryRes.json()
+    assert.equal(retryBody.alreadySent, true)
+    assert.equal(resendCalls(calls).length, 3)
+
+    await worker.scheduled({}, env, null, { fetchImpl, logger: QUIET_LOGGER, now })
+    assert.equal(resendCalls(calls).length, 3)
+  })
+
+  test('Worker coalesces concurrent /api/contact/notify requests into a single email send', async () => {
+    resetContactNotifyRateLimit()
+    const enquiry = sampleContactEnquiry()
+    const outboxRow = newEnquiryRow({
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      event_key: `new_enquiry:${CONTACT_ENQUIRY_ID}`,
+      enquiry_id: CONTACT_ENQUIRY_ID
+    })
+
+    const { fetchImpl, calls } = createNotificationFetch({
+      enquiries: [enquiry],
+      rows: [outboxRow],
+      sendResolver: () => ({ status: 200, body: { id: 'coalesced-id' } })
+    })
+
+    const slowFetch = async (url, options) => {
+      if (new URL(url).hostname === 'api.resend.com') {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      return fetchImpl(url, options)
+    }
+
+    const env = { ...BASE_ENV, CONTACT_NOTIFICATION_EMAIL: OFFICIAL_CONTACT_NOTIFICATION_EMAIL }
+    const now = new Date('2026-12-01T06:45:05.000Z')
+
+    const responses = await Promise.all(
+      Array.from({ length: 5 }, (_, index) =>
+        worker.fetch(
+          new Request('https://arscomputer.com/api/contact/notify', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Origin: 'https://arscomputer.com',
+              'CF-Connecting-IP': `203.0.113.${index + 20}`
+            },
+            body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+          }),
+          env,
+          {},
+          { fetchImpl: slowFetch, logger: QUIET_LOGGER, now }
+        )
+      )
+    )
+
+    for (const res of responses) {
+      assert.equal(res.status, 200)
+    }
+    assert.equal(resendCalls(calls).length, 1)
+    assert.deepEqual(sentAddresses(calls), ['arscomputer.ukdrdr@gmail.com'])
+  })
+
+  test('Worker enforces origin validation, payload bounds, fail-closed outbox check, and IP rate limits', async () => {
+    resetContactNotifyRateLimit()
+    const now = new Date('2026-12-01T06:45:05.000Z')
+
+    // 1. Disallowed cross-origin Origin header
+    const evilOriginRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://evil.example'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+      }),
+      BASE_ENV,
+      {},
+      { logger: QUIET_LOGGER, now }
+    )
+    assert.equal(evilOriginRes.status, 403)
+
+    // 2. Cross-site Sec-Fetch-Site header
+    const crossSiteRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Sec-Fetch-Site': 'cross-site'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+      }),
+      BASE_ENV,
+      {},
+      { logger: QUIET_LOGGER, now }
+    )
+    assert.equal(crossSiteRes.status, 403)
+
+    // 3. Oversized body rejected
+    const oversizedRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'CF-Connecting-IP': '198.51.100.5'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID, padding: 'x'.repeat(2500) })
+      }),
+      BASE_ENV,
+      {},
+      { logger: QUIET_LOGGER, now }
+    )
+    assert.equal(oversizedRes.status, 413)
+
+    // 4. Outbox check HTTP 500 fails closed (never sends without checking delivered_to)
+    const { fetchImpl, calls } = createNotificationFetch({
+      enquiries: [sampleContactEnquiry()]
+    })
+    const failingOutboxFetch = async (url, options) => {
+      if (new URL(url).pathname === '/rest/v1/notification_outbox') {
+        return jsonResponse({ message: 'Outbox unavailable' }, 500)
+      }
+      return fetchImpl(url, options)
+    }
+    const outboxFailRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'CF-Connecting-IP': '198.51.100.6'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+      }),
+      BASE_ENV,
+      {},
+      { fetchImpl: failingOutboxFetch, logger: QUIET_LOGGER, now }
+    )
+    assert.equal(outboxFailRes.status, 503)
+    assert.equal(resendCalls(calls).length, 0)
+
+    // 5. Rate limiting blocks excessive calls from a single IP
+    resetContactNotifyRateLimit()
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const okOr400 = await worker.fetch(
+        new Request('https://arscomputer.com/api/contact/notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Origin: 'https://arscomputer.com',
+            'CF-Connecting-IP': '198.51.100.99'
+          },
+          body: JSON.stringify({ enquiry_id: 'invalid-uuid' })
+        }),
+        BASE_ENV,
+        {},
+        { logger: QUIET_LOGGER, now }
+      )
+      assert.equal(okOr400.status, 400)
+    }
+
+    const throttledRes = await worker.fetch(
+      new Request('https://arscomputer.com/api/contact/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: 'https://arscomputer.com',
+          'CF-Connecting-IP': '198.51.100.99'
+        },
+        body: JSON.stringify({ enquiry_id: CONTACT_ENQUIRY_ID })
+      }),
+      BASE_ENV,
+      {},
+      { logger: QUIET_LOGGER, now }
+    )
+    assert.equal(throttledRes.status, 429)
+    assert.ok(Number(throttledRes.headers.get('retry-after')) >= 1)
+    resetContactNotifyRateLimit()
   })
 })
