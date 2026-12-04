@@ -392,10 +392,16 @@ export default function AdminOrdersPage() {
       handleCloseFollowupModal()
     } catch (err) {
       console.error('Failed to record payment follow-up:', err)
+      const rawMessage = err?.message || 'Failed to record follow-up. Please try again.'
+      const isMissingRpc =
+        err?.code === 'PGRST202' ||
+        /Could not find the function public\.record_order_payment_followup/i.test(rawMessage)
       setFollowupModal((prev) => ({
         ...prev,
         isSubmitting: false,
-        error: err.message || 'Failed to record follow-up. Please try again.'
+        error: isMissingRpc
+          ? 'Database migration pending: Apply migration 20261204000001_order_payment_followups.sql to Supabase to enable live follow-up saving.'
+          : rawMessage
       }))
     }
   }
@@ -3733,9 +3739,16 @@ export default function AdminOrdersPage() {
               <div
                 className="admin-modal-dialog"
                 onClick={(e) => e.stopPropagation()}
-                style={{ maxWidth: '520px', width: 'min(520px, calc(100vw - 24px))', maxHeight: '90vh', overflowY: 'auto' }}
+                style={{
+                  maxWidth: '520px',
+                  width: 'min(520px, calc(100vw - 24px))',
+                  maxHeight: 'min(90vh, calc(100dvh - 24px))',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  overflow: 'hidden'
+                }}
               >
-                <div className="admin-modal-header">
+                <div className="admin-modal-header" style={{ flexShrink: 0 }}>
                   <h3 id="followup-modal-title" className="admin-modal-title">
                     Schedule Payment Follow-up — {modalOrder.order_number || modalOrder.id}
                   </h3>
@@ -3750,22 +3763,8 @@ export default function AdminOrdersPage() {
                   </button>
                 </div>
 
-                <form onSubmit={handleConfirmFollowup}>
-                  <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px' }}>
-                    {followupModal.error && (
-                      <div
-                        style={{
-                          background: '#fee2e2',
-                          border: '1px solid #f87171',
-                          borderRadius: '6px',
-                          padding: '10px 12px',
-                          fontSize: '13px',
-                          color: '#991b1b'
-                        }}
-                      >
-                        {followupModal.error}
-                      </div>
-                    )}
+                <form onSubmit={handleConfirmFollowup} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+                  <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
 
                     <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '12.5px' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
@@ -3890,7 +3889,26 @@ export default function AdminOrdersPage() {
                     </div>
                   </div>
 
-                  <div className="admin-modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                  {followupModal.error && (
+                    <div
+                      role="alert"
+                      style={{
+                        margin: '0 20px 10px',
+                        background: '#fee2e2',
+                        border: '1px solid #f87171',
+                        borderRadius: '6px',
+                        padding: '10px 12px',
+                        fontSize: '12.5px',
+                        fontWeight: 600,
+                        color: '#991b1b',
+                        flexShrink: 0
+                      }}
+                    >
+                      {followupModal.error}
+                    </div>
+                  )}
+
+                  <div className="admin-modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexShrink: 0 }}>
                     <button
                       type="button"
                       className="btn-outline"
