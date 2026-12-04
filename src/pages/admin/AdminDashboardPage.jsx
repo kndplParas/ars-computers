@@ -16,6 +16,7 @@ import {
   fetchMonthlyBusinessData
 } from '../../utils/businessAnalyticsHelper.js'
 import { getISTCalendarDate } from '../../utils/enquiryClassification.js'
+import { canViewPaymentFollowups } from '../../utils/paymentFollowupHelper.js'
 import { supabase, isSupabaseConfigured } from '../../lib/supabase.js'
 
 /**
@@ -114,6 +115,7 @@ function AdminDashboardPage() {
     products,
     orders,
     staff,
+    followupBadgeStatus,
     isLiveDatabase,
     isLoadingProducts,
     isLoadingCategories,
@@ -1080,21 +1082,50 @@ function AdminDashboardPage() {
             </div>
 
             <div className="admin-shortcut-list" aria-busy={isDashboardLoading}>
-              {visibleModules.map((module) => (
-                <Link
-                  key={module.key}
-                  to={module.to}
-                  className="shortcut-item"
-                  aria-label={`Open ${module.title}`}
-                >
-                  <span className="shortcut-icon" aria-hidden="true">{module.icon}</span>
-                  <div className="shortcut-info">
-                    <strong>{module.title}</strong>
-                    <span>{moduleDescriptions[module.key]}</span>
-                  </div>
-                  <span className="shortcut-arrow" aria-hidden="true">→</span>
-                </Link>
-              ))}
+              {visibleModules.map((module) => {
+                const showOrdersFollowupDot =
+                  module.key === 'orders' &&
+                  canViewPaymentFollowups(userRole) &&
+                  Boolean(followupBadgeStatus?.has_unresolved_followups)
+                return (
+                  <Link
+                    key={module.key}
+                    to={module.to}
+                    className="shortcut-item"
+                    aria-label={
+                      showOrdersFollowupDot
+                        ? `Open ${module.title} (Payment follow-up action pending)`
+                        : `Open ${module.title}`
+                    }
+                  >
+                    <span className="shortcut-icon" aria-hidden="true">{module.icon}</span>
+                    <div className="shortcut-info">
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                        <span>{module.title}</span>
+                        {showOrdersFollowupDot && (
+                          <span
+                            className="dashboard-orders-followup-dot"
+                            role="status"
+                            aria-label="Payment follow-up action pending"
+                            title="Unresolved payment follow-up pending"
+                            style={{
+                              width: '9px',
+                              height: '9px',
+                              borderRadius: '50%',
+                              background: '#dc2626',
+                              boxShadow: '0 0 0 2px #fee2e2',
+                              display: 'inline-block',
+                              flexShrink: 0
+                            }}
+                          />
+                        )}
+                      </strong>
+                      <span>{moduleDescriptions[module.key]}</span>
+                    </div>
+                    <span className="shortcut-arrow" aria-hidden="true">→</span>
+                  </Link>
+                )
+              })}
             </div>
           </div>
 

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
+import { canViewPaymentFollowups } from '../../utils/paymentFollowupHelper'
 
 /**
  * ============================================================================
@@ -13,7 +14,7 @@ import { useAdminData } from '../../context/adminDataContext'
  */
 export default function AdminLayout({ activeTab, onTabChange, children }) {
   const { adminUser, logout } = useAdminAuth()
-  const { metrics, categories, enquiries, orders, isLiveDatabase } = useAdminData()
+  const { metrics, categories, enquiries, orders, isLiveDatabase, followupBadgeStatus } = useAdminData()
   const navigate = useNavigate()
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
 
@@ -169,6 +170,10 @@ export default function AdminLayout({ activeTab, onTabChange, children }) {
           <nav className="admin-nav-list">
             {navItems.map((item) => {
               const isActive = activeTab === item.id
+              const showOrdersRedDot =
+                item.id === 'orders' &&
+                canViewPaymentFollowups(userRole) &&
+                Boolean(followupBadgeStatus?.has_unresolved_followups)
               return (
                 <button
                   key={item.id}
@@ -178,6 +183,23 @@ export default function AdminLayout({ activeTab, onTabChange, children }) {
                 >
                   <span className="nav-item-icon" aria-hidden="true">{item.icon}</span>
                   <span className="nav-item-label">{item.label}</span>
+                  {showOrdersRedDot && (
+                    <span
+                      className="nav-followup-red-dot"
+                      role="status"
+                      aria-label="Payment follow-up pending"
+                      title="Unresolved payment follow-up pending"
+                      style={{
+                        width: '9px',
+                        height: '9px',
+                        borderRadius: '50%',
+                        background: '#dc2626',
+                        boxShadow: '0 0 0 2px #fee2e2',
+                        display: 'inline-block',
+                        flexShrink: 0
+                      }}
+                    />
+                  )}
                   {item.badge && (
                     <span className={`nav-item-badge ${isActive ? 'badge-active' : ''}`}>
                       {item.badge}

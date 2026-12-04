@@ -7,6 +7,7 @@ import {
   PAYMENT_FOLLOWUP_ALLOWED_ROLES,
   PAYMENT_FOLLOWUP_VIEW_ROLES,
   PAYMENT_FOLLOWUP_CREATE_ROLES,
+  FOLLOWUP_RESOLUTION_OUTCOMES,
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
   canAccessPaymentFollowups,
@@ -16,7 +17,8 @@ import {
   getFollowupListPillInfo,
   calculateOutstandingBalance,
   evaluateFollowupPromises,
-  computePaymentFollowupSummary
+  computePaymentFollowupSummary,
+  computeFollowupAggregateBadge
 } from '../src/utils/paymentFollowupHelper.js'
 
 const projectRoot = path.resolve('.')
@@ -26,12 +28,23 @@ const migrationPath = path.join(
   'migrations',
   '20261204000001_order_payment_followups.sql'
 )
+const resolutionMigrationPath = path.join(
+  projectRoot,
+  'supabase',
+  'migrations',
+  '20261204000002_order_payment_followup_resolution.sql'
+)
 const ordersPagePath = path.join(projectRoot, 'src', 'pages', 'admin', 'AdminOrdersPage.jsx')
 const dataProviderPath = path.join(projectRoot, 'src', 'context', 'AdminDataProvider.jsx')
+const adminLayoutPath = path.join(projectRoot, 'src', 'components', 'admin', 'AdminLayout.jsx')
+const dashboardPagePath = path.join(projectRoot, 'src', 'pages', 'admin', 'AdminDashboardPage.jsx')
 
 const migrationSql = fs.readFileSync(migrationPath, 'utf8')
+const resolutionMigrationSql = fs.readFileSync(resolutionMigrationPath, 'utf8')
 const ordersPageSrc = fs.readFileSync(ordersPagePath, 'utf8')
 const dataProviderSrc = fs.readFileSync(dataProviderPath, 'utf8')
+const adminLayoutSrc = fs.readFileSync(adminLayoutPath, 'utf8')
+const dashboardPageSrc = fs.readFileSync(dashboardPagePath, 'utf8')
 
 // Helper simulating concurrency-safe transactional RPC execution + 7-role RBAC + promise windows
 function createFollowupSimulator() {
@@ -103,6 +116,7 @@ function createFollowupSimulator() {
     nextFollowupDate = null,
     customerResponse = null,
     callNotes = '',
+    resolutionOutcome = 'pending',
     createdAt = null
   }) {
     if (!actorId) throw new Error('insufficient_privilege: Authentication required')
@@ -111,17 +125,51 @@ function createFollowupSimulator() {
       throw new Error('42501: Access denied to payment follow-up actions')
     }
 
+    const effectiveOutcome =
+      entryKind === 'followup_completed' ? 'completed' : resolutionOutcome || 'pending'
+    if (!['pending', 'next_followup_scheduled', 'reason_recorded', 'completed'].includes(effectiveOutcome)) {
+      throw new Error('check_violation: invalid resolution_outcome')
+    }
+
     return acquireRowLock(orderId, async () => {
       const order = orders.get(orderId)
       if (!order) throw new Error('no_data_found: Sales order not found')
       if (order.status === 'cancelled') throw new Error('check_violation: cancelled order')
       if (order.is_in_bin || order.is_removed) throw new Error('check_violation: binned/removed order')
 
+      const refDate = createdAt ? new Date(createdAt) : new Date()
+      const refIstToday = getIstDateString(refDate)
       const remaining = calculateOutstandingBalance(order)
-      if (remaining <= 0) throw new Error('check_violation: no unpaid balance')
+      const existing = followups.filter((f) => f.order_id === orderId)
+      const orderPays = payments.filter((p) => p.order_id === orderId)
+      const prevSummary = computePaymentFollowupSummary(order, existing, refDate, orderPays)
+
+      if (remaining <= 0) {
+        const allowPostPay =
+          entryKind === 'followup_completed' ||
+          entryKind === 'dispute_or_hold' ||
+          (prevSummary.is_followup_unresolved &&
+            ['completed', 'reason_recorded', 'next_followup_scheduled'].includes(effectiveOutcome))
+        if (!allowPostPay || promisedDate || (promisedAmount !== null && promisedAmount !== undefined)) {
+          throw new Error('check_violation: no unpaid balance')
+        }
+      }
 
       const cleanNotes = String(callNotes || '').trim()
-      if (cleanNotes.length < 3) throw new Error('check_violation: notes too short')
+      if (effectiveOutcome === 'completed') {
+        if (cleanNotes.length < 5) throw new Error('check_violation: completion notes too short')
+      } else if (cleanNotes.length < 3) {
+        throw new Error('check_violation: notes too short')
+      }
+
+      if (effectiveOutcome === 'next_followup_scheduled' && (!nextFollowupDate || nextFollowupDate <= refIstToday)) {
+        throw new Error('check_violation: future next_followup_date required')
+      }
+
+      const cleanResponse = customerResponse ? String(customerResponse).trim() : ''
+      if (effectiveOutcome === 'reason_recorded' && cleanResponse.length < 3) {
+        throw new Error('check_violation: customer_response required for reason_recorded')
+      }
 
       if (promisedAmount !== null && promisedAmount !== undefined) {
         const amt = Number(promisedAmount.toFixed(2))
@@ -133,9 +181,6 @@ function createFollowupSimulator() {
         throw new Error('check_violation: promised_date required')
       }
 
-      const existing = followups.filter((f) => f.order_id === orderId)
-      const orderPays = payments.filter((p) => p.order_id === orderId)
-      const prevSummary = computePaymentFollowupSummary(order, existing, new Date(), orderPays)
       const prevPromises = existing.filter((f) => Boolean(f.promised_date))
       const latestPrev = prevPromises.length > 0 ? prevPromises[prevPromises.length - 1] : null
 
@@ -154,6 +199,7 @@ function createFollowupSimulator() {
         order_id: orderId,
         sequence_no: sequenceNo,
         entry_kind: normalizedKind,
+        resolution_outcome: effectiveOutcome,
         promised_amount: promisedAmount != null ? Number(promisedAmount.toFixed(2)) : null,
         promised_date: promisedDate || null,
         next_followup_date: nextFollowupDate || null,
@@ -161,7 +207,7 @@ function createFollowupSimulator() {
         previous_promised_date: isExtension ? latestPrev?.promised_date ?? null : null,
         is_extension: isExtension,
         balance_at_entry: remaining,
-        customer_response: customerResponse ? String(customerResponse).trim() : null,
+        customer_response: cleanResponse || null,
         call_notes: cleanNotes,
         created_by: actorId,
         created_by_name: actorName,
@@ -173,7 +219,12 @@ function createFollowupSimulator() {
       followups.push(entry)
       activities.push({
         order_id: orderId,
-        activity_type: isExtension ? 'ORDER_PAYMENT_PROMISE_EXTENDED' : 'ORDER_PAYMENT_FOLLOWUP_LOGGED',
+        activity_type:
+          effectiveOutcome === 'completed'
+            ? 'ORDER_PAYMENT_FOLLOWUP_COMPLETED'
+            : isExtension
+              ? 'ORDER_PAYMENT_PROMISE_EXTENDED'
+              : 'ORDER_PAYMENT_FOLLOWUP_LOGGED',
         actor_id: actorId,
         actor_role: normalizedRole
       })
@@ -184,11 +235,21 @@ function createFollowupSimulator() {
         actor_id: actorId,
         actor_role: normalizedRole,
         old_values: { previous_promised_date: entry.previous_promised_date },
-        new_values: { followup_id: entry.id, sequence_no: sequenceNo }
+        new_values: { followup_id: entry.id, sequence_no: sequenceNo, resolution_outcome: effectiveOutcome }
       })
 
       return entry
     })
+  }
+
+  function getOrdersFollowupBadgeStatus({ actorId, actorRole, referenceNow = new Date() }) {
+    if (!actorId) throw new Error('insufficient_privilege')
+    const normalizedRole = String(actorRole || '').toLowerCase()
+    if (!ALLOWED_ROLES.has(normalizedRole)) {
+      throw new Error('42501: Access denied to payment follow-up badge status')
+    }
+    const orderViews = getAdminOrders({ actorId, actorRole, referenceNow })
+    return computeFollowupAggregateBadge(orderViews, referenceNow)
   }
 
   function getFollowups({ actorId, actorRole, orderId, referenceNow = new Date() }) {
@@ -242,7 +303,8 @@ function createFollowupSimulator() {
     seedPayment,
     recordOrderPaymentFollowup,
     getFollowups,
-    getAdminOrders
+    getAdminOrders,
+    getOrdersFollowupBadgeStatus
   }
 }
 
@@ -598,4 +660,274 @@ test('Suite 5: Frontend UI & Provider Clarity Rules (No Toggle, Open-Order Sched
       /const isOrderEditor = \['superadmin', 'hr', 'account', 'accountant', 'technical'\]\.includes\(userRole\)/
     )
   })
+})
+
+test('Suite 6: Additive Migration 20261204000002 & Dashboard Red-Dot Static Wiring', async (t) => {
+  await t.test('6.1: Migration 20261204000002 preserves 20261204000001 and enforces lifecycle + RBAC SQL', () => {
+    assert.match(resolutionMigrationSql, /ADD COLUMN IF NOT EXISTS resolution_outcome TEXT NOT NULL DEFAULT 'pending'/i)
+    assert.match(resolutionMigrationSql, /'next_followup_scheduled',\s*'reason_recorded',\s*'completed'/i)
+    assert.match(resolutionMigrationSql, /'followup_completed'/i)
+    assert.match(resolutionMigrationSql, /CREATE OR REPLACE FUNCTION public\.compute_order_followup_state/i)
+    assert.match(resolutionMigrationSql, /CREATE OR REPLACE FUNCTION public\.get_orders_followup_badge_status\(\)/i)
+    assert.match(resolutionMigrationSql, /ALTER PUBLICATION supabase_realtime ADD TABLE public\.order_payment_followups/i)
+    assert.match(resolutionMigrationSql, /v_role NOT IN \('superadmin', 'admin', 'hr', 'account'\)/i)
+    assert.match(resolutionMigrationSql, /AT TIME ZONE 'Asia\/Kolkata'/i)
+    assert.doesNotMatch(resolutionMigrationSql, /'accountant'/i)
+    assert.doesNotMatch(resolutionMigrationSql, /CREATE OR REPLACE FUNCTION public\.record_order_payment\b/i)
+    assert.doesNotMatch(resolutionMigrationSql, /CREATE OR REPLACE FUNCTION public\.get_admin_order_payments\b/i)
+  })
+
+  await t.test('6.2: AdminLayout & AdminDashboardPage render single aggregate Orders & Sales red dot strictly for 4 roles', () => {
+    assert.match(adminLayoutSrc, /nav-followup-red-dot/)
+    assert.match(adminLayoutSrc, /item\.id === 'orders' &&[\s\S]*canViewPaymentFollowups\(userRole\) &&[\s\S]*followupBadgeStatus\?\.has_unresolved_followups/)
+    assert.match(dashboardPageSrc, /dashboard-orders-followup-dot/)
+    assert.match(dashboardPageSrc, /module\.key === 'orders' &&[\s\S]*canViewPaymentFollowups\(userRole\) &&[\s\S]*followupBadgeStatus\?\.has_unresolved_followups/)
+    assert.doesNotMatch(dashboardPageSrc, /Enable Follow-up/i)
+  })
+
+  await t.test('6.3: AdminDataProvider & AdminOrdersPage integrate badge RPC, realtime subscription, and resolution outcomes', () => {
+    assert.match(dataProviderSrc, /get_orders_followup_badge_status/)
+    assert.match(dataProviderSrc, /tableHandlers\.order_payment_followups/)
+    assert.match(dataProviderSrc, /p_resolution_outcome: effectiveResolutionOutcome/)
+    assert.match(ordersPageSrc, /followup-resolution-outcome/)
+    assert.match(ordersPageSrc, /FOLLOWUP_RESOLUTION_OUTCOMES/)
+    assert.match(ordersPageSrc, /value="unresolved"/)
+  })
+})
+
+test('Suite 7: Persistent Dashboard Badge & Explicit Follow-up Resolution Lifecycle', async (t) => {
+  await t.test('7.1: Viewing Orders list or Order Details never clears badge; only explicit resolution clears it', async () => {
+    const sim = createFollowupSimulator()
+    sim.seedOrder({
+      id: 'ord-badge-1',
+      status: 'completed',
+      total_amount: 15000,
+      paid_amount: 5000,
+      is_in_bin: false,
+      is_removed: false
+    })
+
+    const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-hr',
+      actorRole: 'hr',
+      orderId: 'ord-badge-1',
+      entryKind: 'initial_promise',
+      promisedAmount: 10000,
+      promisedDate: '2026-12-04',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
+      callNotes: 'Bare promise logged, awaiting follow-up scheduling',
+      createdAt: '2026-12-04T04:00:00.000Z'
+    })
+
+    // Opening orders list & order details repeatedly leaves badge unresolved
+    sim.getAdminOrders({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
+    sim.getFollowups({ actorId: 'u-admin', actorRole: 'admin', orderId: 'ord-badge-1', referenceNow: nowDec4 })
+    const badgeBefore = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-superadmin', actorRole: 'superadmin', referenceNow: nowDec4 })
+    assert.equal(badgeBefore.has_unresolved_followups, true)
+    assert.equal(badgeBefore.unresolved_count, 1)
+
+    // Schedule next follow-up on future IST date (Dec 8) -> resolves until Dec 8
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-badge-1',
+      entryKind: 'promise_extension',
+      promisedAmount: 10000,
+      promisedDate: '2026-12-08',
+      nextFollowupDate: '2026-12-08',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED,
+      customerResponse: 'Requested date extension',
+      callNotes: 'Spoke with customer, payment confirmed for Dec 8 IST',
+      createdAt: '2026-12-04T06:00:00.000Z'
+    })
+
+    const badgeScheduled = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
+    assert.equal(badgeScheduled.has_unresolved_followups, false)
+    assert.equal(badgeScheduled.unresolved_count, 0)
+
+    // Prior missed/extended promise preserved permanently in history
+    const history = sim.getFollowups({ actorId: 'u-hr', actorRole: 'hr', orderId: 'ord-badge-1', referenceNow: nowDec4 })
+    assert.equal(history.length, 2)
+    assert.equal(history[0].resolution_outcome, 'pending')
+    assert.equal(history[1].resolution_outcome, 'next_followup_scheduled')
+    assert.equal(history[1].is_extension, true)
+
+    // When IST calendar reaches Dec 8, red dot returns automatically!
+    const nowDec8 = new Date('2026-12-08T05:00:00.000Z')
+    const badgeDec8 = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec8 })
+    assert.equal(badgeDec8.has_unresolved_followups, true)
+    assert.equal(badgeDec8.due_today_count, 1)
+  })
+
+  await t.test('7.2: Multi-order persistence: badge stays ON while at least one order remains unresolved', async () => {
+    const sim = createFollowupSimulator()
+    sim.seedOrder({ id: 'ord-m1', status: 'processing', total_amount: 10000, paid_amount: 0, is_in_bin: false, is_removed: false })
+    sim.seedOrder({ id: 'ord-m2', status: 'completed', total_amount: 20000, paid_amount: 5000, is_in_bin: false, is_removed: false })
+
+    const nowDec4 = new Date('2026-12-04T08:00:00.000Z')
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-admin',
+      actorRole: 'admin',
+      orderId: 'ord-m1',
+      entryKind: 'initial_promise',
+      promisedAmount: 10000,
+      promisedDate: '2026-12-03',
+      callNotes: 'Overdue initial promise on order 1',
+      createdAt: '2026-12-01T08:00:00.000Z'
+    })
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-hr',
+      actorRole: 'hr',
+      orderId: 'ord-m2',
+      entryKind: 'followup_call',
+      callNotes: 'Pending callback on order 2',
+      createdAt: '2026-12-04T06:00:00.000Z'
+    })
+
+    // Resolve ord-m1 with reason_recorded
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-m1',
+      entryKind: 'followup_call',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED,
+      customerResponse: 'Customer awaiting GST bill verification from accounts',
+      callNotes: 'Customer response recorded and escalated to billing desk',
+      createdAt: '2026-12-04T07:00:00.000Z'
+    })
+
+    const badgeStillPending = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-superadmin', actorRole: 'superadmin', referenceNow: nowDec4 })
+    assert.equal(badgeStillPending.has_unresolved_followups, true)
+    assert.equal(badgeStillPending.unresolved_count, 1)
+
+    // Complete ord-m2 explicitly with >=5 char reason -> finally clears Dashboard red dot
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-superadmin',
+      actorRole: 'superadmin',
+      orderId: 'ord-m2',
+      entryKind: 'followup_completed',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED,
+      callNotes: 'Customer confirmed NEFT clearing Monday and collection verified complete',
+      createdAt: '2026-12-04T07:30:00.000Z'
+    })
+
+    const badgeCleared = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-superadmin', actorRole: 'superadmin', referenceNow: nowDec4 })
+    assert.equal(badgeCleared.has_unresolved_followups, false)
+    assert.equal(badgeCleared.unresolved_count, 0)
+  })
+
+  await t.test('7.3: Partial payment keeps follow-up unresolved; post-payment pending follow-up keeps badge until completed', async () => {
+    const sim = createFollowupSimulator()
+    sim.seedOrder({ id: 'ord-pp', status: 'completed', total_amount: 12000, paid_amount: 0, is_in_bin: false, is_removed: false })
+
+    const nowDec4 = new Date('2026-12-04T09:00:00.000Z')
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-hr',
+      actorRole: 'hr',
+      orderId: 'ord-pp',
+      entryKind: 'initial_promise',
+      promisedAmount: 12000,
+      promisedDate: '2026-12-03',
+      callNotes: 'Full payment promised Dec 3',
+      createdAt: '2026-12-01T08:00:00.000Z'
+    })
+
+    // Partial payment received (Rs 4000) -> does NOT clear unresolved follow-up
+    sim.seedPayment({ id: 'pay-p1', order_id: 'ord-pp', amount_received: 4000, received_at: '2026-12-04T07:00:00.000Z' })
+    const badgePartial = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
+    assert.equal(badgePartial.has_unresolved_followups, true)
+
+    // Remaining Rs 8000 paid -> normal order paid suppression
+    sim.seedPayment({ id: 'pay-p2', order_id: 'ord-pp', amount_received: 8000, received_at: '2026-12-04T08:00:00.000Z' })
+    const badgePaid = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
+    assert.equal(badgePaid.has_unresolved_followups, false)
+
+    // Explicit post-payment dispute logged after full payment keeps badge active until completed
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-pp',
+      entryKind: 'dispute_or_hold',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
+      callNotes: 'Post-payment GST credit note confirmation pending',
+      createdAt: '2026-12-04T08:30:00.000Z'
+    })
+    const badgePostPay = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-account', actorRole: 'account', referenceNow: nowDec4 })
+    assert.equal(badgePostPay.has_unresolved_followups, true)
+
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-pp',
+      entryKind: 'followup_completed',
+      callNotes: 'GST credit note confirmed with customer',
+      createdAt: '2026-12-04T08:45:00.000Z'
+    })
+    const badgePostPayResolved = sim.getOrdersFollowupBadgeStatus({ actorId: 'u-account', actorRole: 'account', referenceNow: nowDec4 })
+    assert.equal(badgePostPayResolved.has_unresolved_followups, false)
+  })
+
+  await t.test('7.4: Restricted roles denied badge RPC', () => {
+    const sim = createFollowupSimulator()
+    for (const role of ['technical', 'engineer', 'inventory_staff']) {
+      assert.throws(() => sim.getOrdersFollowupBadgeStatus({ actorId: `u-${role}`, actorRole: role }), /42501/)
+    }
+  })
+})
+
+test('Suite 8: HR Role Fulfillment Preservation Without Raw Payment Ledger Access', () => {
+  const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
+  const hrOrderFromRpc = {
+    id: 'ord-hr-fulfilled',
+    status: 'completed',
+    total_amount: 20000,
+    paid_amount: 10000,
+    is_in_bin: false,
+    is_removed: false,
+    // HR cannot query get_admin_order_payments, so client attaches empty array []
+    order_payments: [],
+    payment_followup_summary: {
+      ist_today: '2026-12-04',
+      outstanding_balance: 10000,
+      followup_count: 1,
+      promise_count: 1,
+      latest_promised_amount: 10000,
+      latest_promised_date: '2026-12-03',
+      latest_promise_paid_amount: 10000,
+      latest_promise_remaining_amount: 0,
+      is_latest_promise_fulfilled: true,
+      has_open_unfulfilled_promise: false,
+      next_followup_date: '2026-12-03',
+      last_followup_at: '2026-12-01T10:00:00.000Z',
+      last_resolution_outcome: 'pending',
+      is_followup_due_today: false,
+      is_promise_overdue: false,
+      is_followup_unresolved: true
+    }
+  }
+
+  const hrFollowupsFromRpc = [
+    {
+      id: 'fu-hr-1',
+      order_id: 'ord-hr-fulfilled',
+      sequence_no: 1,
+      entry_kind: 'initial_promise',
+      resolution_outcome: 'pending',
+      promised_amount: 10000,
+      promised_date: '2026-12-03',
+      next_followup_date: '2026-12-03',
+      promise_paid_amount: 10000,
+      promise_remaining_amount: 0,
+      promise_fulfilled_at: '2026-12-02T14:00:00.000Z',
+      promise_status: 'fulfilled',
+      created_at: '2026-12-01T10:00:00.000Z'
+    }
+  ]
+
+  const summary = computePaymentFollowupSummary(hrOrderFromRpc, hrFollowupsFromRpc, nowDec4, [])
+  assert.equal(summary.is_latest_promise_fulfilled, true, 'HR must keep fulfilled installment status without order_payments')
+  assert.equal(summary.latest_promise_paid_amount, 10000)
+  assert.equal(summary.is_followup_due_today, false, 'HR must NOT see stale Follow-up Today alert after installment paid')
+  assert.equal(summary.is_promise_overdue, false)
 })

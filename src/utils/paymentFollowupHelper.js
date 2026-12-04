@@ -19,7 +19,22 @@ export const PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS = {
   followup_call: 'Follow-up Call',
   promise_extension: 'Promise Extension',
   payment_reminder: 'Payment Reminder',
-  dispute_or_hold: 'Billing Hold / Query'
+  dispute_or_hold: 'Billing Hold / Query',
+  followup_completed: 'Follow-up Completed'
+}
+
+export const FOLLOWUP_RESOLUTION_OUTCOMES = {
+  PENDING: 'pending',
+  NEXT_FOLLOWUP_SCHEDULED: 'next_followup_scheduled',
+  REASON_RECORDED: 'reason_recorded',
+  COMPLETED: 'completed'
+}
+
+export const FOLLOWUP_RESOLUTION_LABELS = {
+  pending: 'Pending Action',
+  next_followup_scheduled: 'Next Follow-up Scheduled',
+  reason_recorded: 'Reason Recorded',
+  completed: 'Collection Completed'
 }
 
 export const PROMISE_STATUS_LABELS = {
@@ -128,7 +143,8 @@ export function getIstDaysDifference(targetDateStr, referenceNow = new Date()) {
  * Build a clean, concise Orders-list status pill descriptor (no ON/OFF toggle needed).
  */
 export function getFollowupListPillInfo(summary, referenceNow = new Date()) {
-  if (!summary || !summary.is_eligible) return null
+  if (!summary) return null
+  if (!summary.is_eligible && !summary.is_followup_unresolved) return null
 
   if (summary.is_promise_overdue && summary.latest_promised_date) {
     const diff = getIstDaysDifference(summary.latest_promised_date, referenceNow)
@@ -158,6 +174,19 @@ export function getFollowupListPillInfo(summary, referenceNow = new Date()) {
     }
   }
 
+  if (summary.is_followup_unresolved) {
+    const outcomeLabel =
+      FOLLOWUP_RESOLUTION_LABELS[summary.last_resolution_outcome] || 'Follow-up Pending'
+    return {
+      variant: 'due_today',
+      dotColor: '#dc2626',
+      bg: '#fff1f2',
+      color: '#be123c',
+      border: '1px solid #fecdd3',
+      text: `Pending • ${outcomeLabel}`
+    }
+  }
+
   // Upcoming promise or scheduled next follow-up in future IST days
   const upcomingCandidates = [summary.latest_promised_date, summary.next_followup_date]
     .map((d) => ({ date: d, diff: getIstDaysDifference(d, referenceNow) }))
@@ -174,6 +203,17 @@ export function getFollowupListPillInfo(summary, referenceNow = new Date()) {
       color: '#0369a1',
       border: '1px solid #bae6fd',
       text: `${dayText} • ${formatIstCalendarDate(nextDue.date)}`
+    }
+  }
+
+  if (summary.last_resolution_outcome === 'completed' || summary.last_entry_kind === 'followup_completed') {
+    return {
+      variant: 'fulfilled',
+      dotColor: '#16a34a',
+      bg: '#dcfce7',
+      color: '#166534',
+      border: '1px solid #bbf7d0',
+      text: 'Follow-up Completed'
     }
   }
 
@@ -344,12 +384,15 @@ export function computePaymentFollowupSummary(
       ? order.payment_followup_summary
       : null
 
-  const isSuppressedOrder =
+  const isCancelledOrRemoved =
     !order ||
     order.status === 'cancelled' ||
     Boolean(order.is_in_bin) ||
-    Boolean(order.is_removed) ||
-    (hasFinancialVisibility ? outstanding <= 0 : Boolean(serverSummary && serverSummary.outstanding_balance === 0))
+    Boolean(order.is_removed)
+
+  const isPaidOrder = hasFinancialVisibility
+    ? outstanding <= 0
+    : Boolean(serverSummary && serverSummary.outstanding_balance === 0)
 
   const rawFollowups = Array.isArray(followupsOverride)
     ? followupsOverride
@@ -372,28 +415,46 @@ export function computePaymentFollowupSummary(
     const latestPromisedDate = getIstDateString(latestPromise?.promised_date)
     const nextFollowupDate = getIstDateString(latestFollowup?.next_followup_date)
 
-    // Note: if actualPayments aren't loaded (e.g. non-payment-ledger roles), preserve server fulfillment flags
-    const canEvalPaymentsLocally = actualPayments.length > 0 || latestPromise?.promise_status === undefined
+    const latestOutcome =
+      latestFollowup?.resolution_outcome ||
+      (latestFollowup?.entry_kind === 'followup_completed' ? 'completed' : 'pending')
+
+    const serverMatchesLatest =
+      Boolean(serverSummary) &&
+      (!serverSummary.last_followup_at || serverSummary.last_followup_at === latestFollowup?.created_at)
+
+    // HR and roles without get_admin_order_payments receive actualPayments = [].
+    // Never treat an unpopulated payments array as zero payments when server fulfillment metadata exists.
+    const canEvalPaymentsLocally =
+      actualPayments.length > 0 ||
+      (latestPromise?.promise_status === undefined &&
+        !(serverMatchesLatest && serverSummary?.is_latest_promise_fulfilled !== undefined))
+
     const isLatestPromiseFulfilled = latestPromise
       ? canEvalPaymentsLocally
         ? ['fulfilled', 'fulfilled_late'].includes(latestPromise.promise_status)
-        : Boolean(serverSummary?.is_latest_promise_fulfilled)
+        : ['fulfilled', 'fulfilled_late'].includes(latestPromise.promise_status) ||
+          Boolean(serverSummary?.is_latest_promise_fulfilled)
       : false
 
     const latestPromisePaidAmount = latestPromise
       ? canEvalPaymentsLocally
         ? Number(latestPromise.promise_paid_amount || 0)
-        : serverSummary?.latest_promise_paid_amount != null
-          ? Number(serverSummary.latest_promise_paid_amount)
-          : 0
+        : latestPromise.promise_paid_amount != null
+          ? Number(latestPromise.promise_paid_amount)
+          : serverSummary?.latest_promise_paid_amount != null
+            ? Number(serverSummary.latest_promise_paid_amount)
+            : 0
       : null
 
     const latestPromiseRemainingAmount = latestPromise
       ? canEvalPaymentsLocally
         ? Number(latestPromise.promise_remaining_amount || 0)
-        : serverSummary?.latest_promise_remaining_amount != null
-          ? Number(serverSummary.latest_promise_remaining_amount)
-          : null
+        : latestPromise.promise_remaining_amount != null
+          ? Number(latestPromise.promise_remaining_amount)
+          : serverSummary?.latest_promise_remaining_amount != null
+            ? Number(serverSummary.latest_promise_remaining_amount)
+            : null
       : null
 
     let lastPaymentMs = 0
@@ -402,36 +463,85 @@ export function computePaymentFollowupSummary(
       if (!Number.isNaN(ms) && ms > lastPaymentMs) lastPaymentMs = ms
     }
     const latestFollowupMs = new Date(latestFollowup?.created_at || 0).getTime()
-    const paidAfterLatestFollowup = lastPaymentMs > 0 && lastPaymentMs >= latestFollowupMs
+    const latestPromiseFulfilledMs = latestPromise?.promise_fulfilled_at
+      ? new Date(latestPromise.promise_fulfilled_at).getTime()
+      : 0
 
-    // When financials are masked for inventory_staff and order was settled on server, keep suppressed
-    const effectiveSuppressed =
-      isSuppressedOrder ||
+    // Works for both financial-ledger roles (actualPayments) and HR (promise_fulfilled_at / serverSummary)
+    const paidAfterLatestFollowup =
+      actualPayments.length > 0
+        ? lastPaymentMs > 0 && lastPaymentMs >= latestFollowupMs
+        : latestPromiseFulfilledMs > 0
+          ? latestPromiseFulfilledMs >= latestFollowupMs
+          : Boolean(serverMatchesLatest && isLatestPromiseFulfilled && !serverSummary?.is_followup_due_today)
+
+    const isPostPaymentEntry =
+      isPaidOrder &&
+      !isCancelledOrRemoved &&
+      Boolean(
+        latestFollowup &&
+          latestOutcome !== 'completed' &&
+          latestFollowup.entry_kind !== 'followup_completed' &&
+          ((actualPayments.length > 0 && lastPaymentMs > 0 && latestFollowupMs > lastPaymentMs) ||
+            (actualPayments.length === 0 && serverMatchesLatest && serverSummary?.has_post_payment_unresolved))
+      )
+
+    const isSuppressedOrder =
+      isCancelledOrRemoved ||
+      (isPaidOrder && !isPostPaymentEntry) ||
       (!hasFinancialVisibility &&
         serverSummary &&
         !serverSummary.is_followup_due_today &&
         !serverSummary.is_promise_overdue &&
         !serverSummary.has_open_unfulfilled_promise &&
+        !serverSummary.is_followup_unresolved &&
         !nextFollowupDate &&
         !latestPromisedDate)
 
+    const isFutureScheduled = Boolean(
+      latestOutcome === 'next_followup_scheduled' && nextFollowupDate && nextFollowupDate > istToday
+    )
+    const isCompletedOutcome =
+      latestOutcome === 'completed' || latestFollowup?.entry_kind === 'followup_completed'
+
+    const isPromiseOverdue =
+      !isSuppressedOrder &&
+      !isCompletedOutcome &&
+      !isFutureScheduled &&
+      !(latestOutcome === 'reason_recorded' && !nextFollowupDate) &&
+      Boolean(latestPromisedDate && latestPromisedDate < istToday && !isLatestPromiseFulfilled)
+
     const isFollowupDueToday =
-      !effectiveSuppressed &&
+      !isSuppressedOrder &&
+      !isCompletedOutcome &&
+      !isFutureScheduled &&
       Boolean(
         (nextFollowupDate &&
           nextFollowupDate <= istToday &&
-          !(isLatestPromiseFulfilled && (paidAfterLatestFollowup || (!hasFinancialVisibility && serverSummary && !serverSummary.is_followup_due_today)))) ||
+          !(isLatestPromiseFulfilled && paidAfterLatestFollowup)) ||
           (latestPromisedDate && latestPromisedDate === istToday && !isLatestPromiseFulfilled)
       )
 
-    const isPromiseOverdue =
-      !effectiveSuppressed &&
-      Boolean(latestPromisedDate && latestPromisedDate < istToday && !isLatestPromiseFulfilled)
+    const hasPendingPostPayment =
+      isPostPaymentEntry &&
+      (latestOutcome === 'pending' ||
+        (latestOutcome === 'next_followup_scheduled' && (!nextFollowupDate || nextFollowupDate <= istToday)))
+
+    const isFollowupUnresolved =
+      !isSuppressedOrder &&
+      !isCompletedOutcome &&
+      (isPaidOrder
+        ? hasPendingPostPayment
+        : isPromiseOverdue ||
+          isFollowupDueToday ||
+          latestOutcome === 'pending' ||
+          (latestOutcome === 'next_followup_scheduled' && (!nextFollowupDate || nextFollowupDate <= istToday)) ||
+          (latestOutcome === 'reason_recorded' && Boolean(nextFollowupDate && nextFollowupDate <= istToday)))
 
     return {
       ist_today: istToday,
       outstanding_balance: outstanding,
-      is_eligible: !effectiveSuppressed,
+      is_eligible: !isCancelledOrRemoved && !isPaidOrder,
       followup_count: enriched.length,
       promise_count: promises.length,
       extension_count: enriched.filter((f) => Boolean(f.is_extension)).length,
@@ -441,15 +551,20 @@ export function computePaymentFollowupSummary(
       latest_promise_paid_amount: latestPromisePaidAmount,
       latest_promise_remaining_amount: latestPromiseRemainingAmount,
       is_latest_promise_fulfilled: isLatestPromiseFulfilled,
-      has_open_unfulfilled_promise: Boolean(!effectiveSuppressed && latestPromisedDate && !isLatestPromiseFulfilled),
+      has_open_unfulfilled_promise: Boolean(
+        !isCancelledOrRemoved && !isPaidOrder && latestPromisedDate && !isLatestPromiseFulfilled
+      ),
       next_followup_date: nextFollowupDate,
       last_followup_at: latestFollowup?.created_at || null,
       last_followup_by_name: latestFollowup?.created_by_name || null,
       last_followup_by_role: latestFollowup?.created_by_role || null,
       last_entry_kind: latestFollowup?.entry_kind || null,
       last_customer_response: latestFollowup?.customer_response || null,
+      last_resolution_outcome: latestOutcome,
+      has_post_payment_unresolved: Boolean(isPostPaymentEntry && isFollowupUnresolved),
       is_followup_due_today: isFollowupDueToday,
-      is_promise_overdue: isPromiseOverdue
+      is_promise_overdue: isPromiseOverdue,
+      is_followup_unresolved: isFollowupUnresolved
     }
   }
 
@@ -458,32 +573,55 @@ export function computePaymentFollowupSummary(
     const latestPromisedDate = getIstDateString(serverSummary.latest_promised_date)
     const nextFollowupDate = getIstDateString(serverSummary.next_followup_date)
     const isLatestPromiseFulfilled = Boolean(serverSummary.is_latest_promise_fulfilled)
+    const lastResolutionOutcome = serverSummary.last_resolution_outcome || null
+    const hasPostPaymentUnresolved = Boolean(serverSummary.has_post_payment_unresolved)
+    const isSuppressedServerOrder = isCancelledOrRemoved || (isPaidOrder && !hasPostPaymentUnresolved)
+    const isCompletedOutcome =
+      lastResolutionOutcome === 'completed' || serverSummary.last_entry_kind === 'followup_completed'
+    const isFutureScheduled = Boolean(
+      lastResolutionOutcome === 'next_followup_scheduled' && nextFollowupDate && nextFollowupDate > istToday
+    )
 
-    // When financials are hidden (inventory_staff), respect server settlement suppression:
-    // if server already reported both overdue/due_today/open_unfulfilled = false when dates are past,
-    // it means either the order is fully paid or settled.
     if (!hasFinancialVisibility) {
+      const dueToday = !isCancelledOrRemoved && Boolean(serverSummary.is_followup_due_today)
+      const overdue = !isCancelledOrRemoved && Boolean(serverSummary.is_promise_overdue)
+      const unresolved =
+        !isCancelledOrRemoved &&
+        (serverSummary.is_followup_unresolved !== undefined
+          ? Boolean(serverSummary.is_followup_unresolved)
+          : overdue || dueToday)
       return {
         ...serverSummary,
         ist_today: istToday,
         outstanding_balance: null,
         is_eligible: Boolean(
-          !isSuppressedOrder &&
+          !isCancelledOrRemoved &&
             (serverSummary.has_open_unfulfilled_promise ||
-              serverSummary.is_followup_due_today ||
-              serverSummary.is_promise_overdue ||
+              dueToday ||
+              overdue ||
+              unresolved ||
               nextFollowupDate > istToday ||
               latestPromisedDate > istToday)
         ),
         latest_promised_date: latestPromisedDate,
         next_followup_date: nextFollowupDate,
-        is_followup_due_today: !isSuppressedOrder && Boolean(serverSummary.is_followup_due_today),
-        is_promise_overdue: !isSuppressedOrder && Boolean(serverSummary.is_promise_overdue)
+        is_followup_due_today: dueToday,
+        is_promise_overdue: overdue,
+        is_followup_unresolved: unresolved
       }
     }
 
+    const isPromiseOverdue =
+      !isSuppressedServerOrder &&
+      !isCompletedOutcome &&
+      !isFutureScheduled &&
+      !(lastResolutionOutcome === 'reason_recorded' && !nextFollowupDate) &&
+      Boolean(latestPromisedDate && latestPromisedDate < istToday && !isLatestPromiseFulfilled)
+
     const isFollowupDueToday =
-      !isSuppressedOrder &&
+      !isSuppressedServerOrder &&
+      !isCompletedOutcome &&
+      !isFutureScheduled &&
       Boolean(
         (nextFollowupDate &&
           nextFollowupDate <= istToday &&
@@ -491,28 +629,44 @@ export function computePaymentFollowupSummary(
           (latestPromisedDate && latestPromisedDate === istToday && !isLatestPromiseFulfilled)
       )
 
-    const isPromiseOverdue =
-      !isSuppressedOrder &&
-      Boolean(latestPromisedDate && latestPromisedDate < istToday && !isLatestPromiseFulfilled)
+    const hasFollowupRows = Number(serverSummary.followup_count || 0) > 0
+    const isFollowupUnresolved =
+      !isSuppressedServerOrder &&
+      !isCompletedOutcome &&
+      (hasPostPaymentUnresolved ||
+        (!isPaidOrder &&
+          (isPromiseOverdue ||
+            isFollowupDueToday ||
+            (hasFollowupRows &&
+              (lastResolutionOutcome === 'pending' ||
+                (lastResolutionOutcome === 'next_followup_scheduled' &&
+                  (!nextFollowupDate || nextFollowupDate <= istToday)) ||
+                (lastResolutionOutcome === 'reason_recorded' &&
+                  Boolean(nextFollowupDate && nextFollowupDate <= istToday)))))))
 
     return {
       ...serverSummary,
       ist_today: istToday,
       outstanding_balance: outstanding,
-      is_eligible: !isSuppressedOrder,
+      is_eligible: !isCancelledOrRemoved && !isPaidOrder,
       latest_promised_date: latestPromisedDate,
       next_followup_date: nextFollowupDate,
       is_latest_promise_fulfilled: isLatestPromiseFulfilled,
-      has_open_unfulfilled_promise: Boolean(!isSuppressedOrder && latestPromisedDate && !isLatestPromiseFulfilled),
+      has_open_unfulfilled_promise: Boolean(
+        !isCancelledOrRemoved && !isPaidOrder && latestPromisedDate && !isLatestPromiseFulfilled
+      ),
+      last_resolution_outcome: lastResolutionOutcome,
+      has_post_payment_unresolved: Boolean(hasPostPaymentUnresolved && isFollowupUnresolved),
       is_followup_due_today: isFollowupDueToday,
-      is_promise_overdue: isPromiseOverdue
+      is_promise_overdue: isPromiseOverdue,
+      is_followup_unresolved: isFollowupUnresolved
     }
   }
 
   return {
     ist_today: istToday,
     outstanding_balance: outstanding,
-    is_eligible: !isSuppressedOrder,
+    is_eligible: !isCancelledOrRemoved && !isPaidOrder,
     followup_count: 0,
     promise_count: 0,
     extension_count: 0,
@@ -528,7 +682,42 @@ export function computePaymentFollowupSummary(
     last_followup_by_role: null,
     last_entry_kind: null,
     last_customer_response: null,
+    last_resolution_outcome: null,
+    has_post_payment_unresolved: false,
     is_followup_due_today: false,
-    is_promise_overdue: false
+    is_promise_overdue: false,
+    is_followup_unresolved: false
+  }
+}
+
+/**
+ * Compute aggregate Dashboard badge status for Orders & Sales nav/card.
+ */
+export function computeFollowupAggregateBadge(ordersList = [], referenceNow = new Date()) {
+  if (!Array.isArray(ordersList) || ordersList.length === 0) {
+    return {
+      has_unresolved_followups: false,
+      unresolved_count: 0,
+      overdue_count: 0,
+      due_today_count: 0
+    }
+  }
+
+  let unresolvedCount = 0
+  let overdueCount = 0
+  let dueTodayCount = 0
+
+  for (const order of ordersList) {
+    const summary = computePaymentFollowupSummary(order, null, referenceNow)
+    if (summary.is_followup_unresolved) unresolvedCount += 1
+    if (summary.is_promise_overdue) overdueCount += 1
+    if (summary.is_followup_due_today) dueTodayCount += 1
+  }
+
+  return {
+    has_unresolved_followups: unresolvedCount > 0,
+    unresolved_count: unresolvedCount,
+    overdue_count: overdueCount,
+    due_today_count: dueTodayCount
   }
 }

@@ -15,9 +15,17 @@ import {
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
   computePaymentFollowupSummary,
+  computeFollowupAggregateBadge,
   calculateOutstandingBalance,
   getIstDateString
 } from '../utils/paymentFollowupHelper'
+
+const EMPTY_FOLLOWUP_BADGE_STATUS = Object.freeze({
+  has_unresolved_followups: false,
+  unresolved_count: 0,
+  overdue_count: 0,
+  due_today_count: 0
+})
 
 const ALL_STAFF_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']
 const OPERATIONAL_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']
@@ -167,6 +175,8 @@ export function AdminDataProvider({ children }) {
   const [liveStaff, setLiveStaff] = useState([])
   const [liveServiceRequests, setLiveServiceRequests] = useState([])
   const [liveOrders, setLiveOrders] = useState([])
+  const [liveFollowupBadgeStatus, setLiveFollowupBadgeStatus] = useState(EMPTY_FOLLOWUP_BADGE_STATUS)
+  const [followupBadgeRpcAvailable, setFollowupBadgeRpcAvailable] = useState(true)
 
   const [isLoadingProducts, setIsLoadingProducts] = useState(false)
   const [isLoadingCategories, setIsLoadingCategories] = useState(false)
@@ -421,6 +431,48 @@ export function AdminDataProvider({ children }) {
     }
   }, [isLiveDatabase, adminUser])
 
+  // --- Fetch Aggregate Orders Payment Follow-up Badge Status (Dashboard/Sidebar Red Dot) ---
+  const loadFollowupBadgeStatus = useCallback(async () => {
+    if (!isLiveDatabase || !canViewPaymentFollowups(adminUser?.role)) {
+      setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
+      return EMPTY_FOLLOWUP_BADGE_STATUS
+    }
+    if (!supabase) return EMPTY_FOLLOWUP_BADGE_STATUS
+
+    try {
+      const { data, error } = await supabase.rpc('get_orders_followup_badge_status')
+      if (error) {
+        const msg = error.message || ''
+        const isMissingRpc =
+          error.code === 'PGRST202' ||
+          /Could not find the function public\.get_orders_followup_badge_status/i.test(msg)
+        if (isMissingRpc) {
+          setFollowupBadgeRpcAvailable(false)
+          return null
+        }
+        if (error.code === '42501') {
+          setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
+          return EMPTY_FOLLOWUP_BADGE_STATUS
+        }
+        console.warn('[AdminDataProvider] Failed to load follow-up badge status:', msg)
+        return null
+      }
+
+      const normalized = {
+        has_unresolved_followups: Boolean(data?.has_unresolved_followups),
+        unresolved_count: Number(data?.unresolved_count) || 0,
+        overdue_count: Number(data?.overdue_count) || 0,
+        due_today_count: Number(data?.due_today_count) || 0
+      }
+      setFollowupBadgeRpcAvailable(true)
+      setLiveFollowupBadgeStatus(normalized)
+      return normalized
+    } catch (err) {
+      console.warn('[AdminDataProvider] Error loading follow-up badge status:', err?.message)
+      return null
+    }
+  }, [isLiveDatabase, adminUser?.role])
+
   // --- Fetch Sales Orders from Database ---
   const loadAdminOrders = useCallback(async () => {
     if (!isLiveDatabase) return
@@ -452,8 +504,13 @@ export function AdminDataProvider({ children }) {
       setOrdersError(err.message || 'Failed to query sales orders.')
     } finally {
       setIsLoadingOrders(false)
+      if (canViewPaymentFollowups(adminUser?.role)) {
+        void loadFollowupBadgeStatus()
+      } else {
+        setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
+      }
     }
-  }, [isLiveDatabase])
+  }, [isLiveDatabase, adminUser?.role, loadFollowupBadgeStatus])
 
   // --- Permanent Regular Customers (Phase 3A + CRM) ---
   const loadAdminCustomers = useCallback(async () => {
@@ -588,6 +645,11 @@ export function AdminDataProvider({ children }) {
         tasks.push(loadAdminServiceRequests())
         tasks.push(loadAdminOrders())
       }
+      if (canViewPaymentFollowups(role)) {
+        tasks.push(loadFollowupBadgeStatus())
+      } else {
+        setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
+      }
       if (role === 'superadmin') {
         tasks.push(loadAdminStaff())
       }
@@ -603,7 +665,8 @@ export function AdminDataProvider({ children }) {
       loadAdminCustomers,
       loadAdminServiceRequests,
       loadAdminOrders,
-      loadAdminStaff
+      loadAdminStaff,
+      loadFollowupBadgeStatus
     ]
   )
 
@@ -644,6 +707,11 @@ export function AdminDataProvider({ children }) {
           setLiveServiceRequests([])
           setLiveOrders([])
         }
+        if (canViewPaymentFollowups(adminUser?.role)) {
+          loadFollowupBadgeStatus()
+        } else {
+          setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
+        }
       } else {
         setLiveCategories([])
         setLiveProducts([])
@@ -652,6 +720,7 @@ export function AdminDataProvider({ children }) {
         setLiveStaff([])
         setLiveServiceRequests([])
         setLiveOrders([])
+        setLiveFollowupBadgeStatus(EMPTY_FOLLOWUP_BADGE_STATUS)
         setDatabaseError(null)
         setEnquiriesError(null)
         setCustomersError(null)
@@ -667,7 +736,7 @@ export function AdminDataProvider({ children }) {
     return () => {
       ignore = true
     }
-  }, [isLiveDatabase, adminUser, loadAdminCategories, loadAdminProducts, loadAdminEnquiries, loadAdminCustomers, loadAdminStaff, loadAdminServiceRequests, loadAdminOrders])
+  }, [isLiveDatabase, adminUser, loadAdminCategories, loadAdminProducts, loadAdminEnquiries, loadAdminCustomers, loadAdminStaff, loadAdminServiceRequests, loadAdminOrders, loadFollowupBadgeStatus])
 
   // Refresh dashboard data whenever the user navigates back to the dashboard.
   // The very first load is handled by the auth/mount effect above. A login
@@ -724,6 +793,12 @@ export function AdminDataProvider({ children }) {
       tableHandlers.orders = () => loadAdminOrders()
       tableHandlers.order_items = () => loadAdminOrders()
       tableHandlers.order_payments = () => loadAdminOrders()
+      if (canViewPaymentFollowups(role)) {
+        tableHandlers.order_payment_followups = () => {
+          loadFollowupBadgeStatus()
+          loadAdminOrders()
+        }
+      }
     }
     if (isSuperadmin) {
       tableHandlers.admin_users = () => loadAdminStaff()
@@ -774,13 +849,13 @@ export function AdminDataProvider({ children }) {
     loadAdminEnquiries,
     loadAdminStaff,
     loadAdminServiceRequests,
-    loadAdminOrders
+    loadAdminOrders,
+    loadFollowupBadgeStatus
   ])
 
   // Fallback recovery: refresh once when the tab regains focus. The shared
   // throttle prevents duplicate requests when realtime is already connected.
-  // Only runs on the dashboard route so focused management screens (e.g. a
-  // paginated Products page) keep their current page and filters intact.
+  // Also refreshes the lightweight sidebar follow-up badge status on any /admin route.
   useEffect(() => {
     if (!isLiveDatabase) return undefined
 
@@ -789,18 +864,20 @@ export function AdminDataProvider({ children }) {
       return path === '/admin' || path === '/admin/dashboard'
     }
 
-    const refreshIfOnDashboard = () => {
+    const refreshOnFocus = () => {
       if (isDashboardRoute()) {
         refreshDashboardData()
+      } else if (window.location.pathname.startsWith('/admin') && canViewPaymentFollowups(adminUser?.role)) {
+        void loadFollowupBadgeStatus()
       }
     }
 
     const handleFocus = () => {
-      refreshIfOnDashboard()
+      refreshOnFocus()
     }
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        refreshIfOnDashboard()
+        refreshOnFocus()
       }
     }
 
@@ -811,7 +888,7 @@ export function AdminDataProvider({ children }) {
       window.removeEventListener('focus', handleFocus)
       document.removeEventListener('visibilitychange', handleVisibility)
     }
-  }, [isLiveDatabase, refreshDashboardData])
+  }, [isLiveDatabase, adminUser?.role, refreshDashboardData, loadFollowupBadgeStatus])
 
   // Active displayed datasets (STRICT: If live is active, use live records or empty on error)
   const products = isLiveDatabase ? liveProducts : demoProducts
@@ -820,6 +897,25 @@ export function AdminDataProvider({ children }) {
   const staff = isLiveDatabase ? liveStaff : demoStaff
   const serviceRequests = isLiveDatabase ? liveServiceRequests : demoServiceRequests
   const orders = isLiveDatabase ? liveOrders : demoOrders
+
+  const followupBadgeStatus = useMemo(() => {
+    if (!canViewPaymentFollowups(adminUser?.role)) {
+      return EMPTY_FOLLOWUP_BADGE_STATUS
+    }
+    if (isLiveDatabase) {
+      return followupBadgeRpcAvailable
+        ? liveFollowupBadgeStatus
+        : computeFollowupAggregateBadge(liveOrders)
+    }
+    return computeFollowupAggregateBadge(demoOrders)
+  }, [
+    adminUser?.role,
+    isLiveDatabase,
+    followupBadgeRpcAvailable,
+    liveFollowupBadgeStatus,
+    liveOrders,
+    demoOrders
+  ])
 
   // --- Category Lookup Helper (Resolves both UUID and Slug) ---
   const findCategory = useCallback(
@@ -3579,7 +3675,7 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-        await loadAdminOrders()
+        await Promise.all([loadAdminOrders(), loadFollowupBadgeStatus()])
         return data
       }
 
@@ -3611,12 +3707,21 @@ export function AdminDataProvider({ children }) {
               created_at: new Date().toISOString()
             }
             const existingPayments = Array.isArray(o.order_payments) ? o.order_payments : []
-            updatedOrder = {
+            const nextPayments = [...existingPayments, newPayment]
+            const existingFollowups = Array.isArray(o.order_payment_followups) ? o.order_payment_followups : []
+            const draftOrder = {
               ...o,
               paid_amount: newPaid,
               payment_status: newStatus,
-              order_payments: [...existingPayments, newPayment],
+              order_payments: nextPayments,
               updated_at: new Date().toISOString()
+            }
+            updatedOrder = {
+              ...draftOrder,
+              payment_followup_summary:
+                existingFollowups.length > 0
+                  ? computePaymentFollowupSummary(draftOrder, existingFollowups, new Date(), nextPayments)
+                  : draftOrder.payment_followup_summary
             }
             return updatedOrder
           }
@@ -3625,7 +3730,7 @@ export function AdminDataProvider({ children }) {
       )
       return updatedOrder
     },
-    [isLiveDatabase, adminUser, loadAdminOrders]
+    [isLiveDatabase, adminUser, loadAdminOrders, loadFollowupBadgeStatus]
   )
 
   // 6b. Record Payment Follow-up or Promise Extension (Append-Only Collection History)
@@ -3637,19 +3742,33 @@ export function AdminDataProvider({ children }) {
       promisedDate = null,
       nextFollowupDate = null,
       customerResponse = null,
-      callNotes = ''
+      callNotes = '',
+      resolutionOutcome = 'pending'
     }) => {
       if (!canCreatePaymentFollowups(adminUser?.role)) {
         throw new Error('Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.')
       }
 
+      const effectiveResolutionOutcome =
+        entryKind === 'followup_completed' ? 'completed' : resolutionOutcome || 'pending'
+
+      if (!['pending', 'next_followup_scheduled', 'reason_recorded', 'completed'].includes(effectiveResolutionOutcome)) {
+        throw new Error('Invalid resolution outcome selected.')
+      }
+
       const cleanNotes = String(callNotes || '').trim()
-      if (cleanNotes.length < 3) {
+      if (effectiveResolutionOutcome === 'completed') {
+        if (cleanNotes.length < 5) {
+          throw new Error('Completion reason/notes (at least 5 characters) are required to mark follow-up completed.')
+        }
+      } else if (cleanNotes.length < 3) {
         throw new Error('Call notes must be at least 3 characters.')
       }
 
+      const istToday = getIstDateString()
       const cleanPromisedDate = getIstDateString(promisedDate)
       const cleanNextFollowupDate = getIstDateString(nextFollowupDate)
+      const cleanResponse = customerResponse ? String(customerResponse).trim() : ''
       const hasPromisedAmount = promisedAmount !== null && promisedAmount !== undefined && String(promisedAmount).trim() !== ''
       const numericPromisedAmount = hasPromisedAmount ? Number(promisedAmount) : null
 
@@ -3666,6 +3785,16 @@ export function AdminDataProvider({ children }) {
         throw new Error('Promised payment date is required for a promise or extension.')
       }
 
+      if (effectiveResolutionOutcome === 'next_followup_scheduled') {
+        if (!cleanNextFollowupDate || cleanNextFollowupDate <= istToday) {
+          throw new Error('Please choose a future IST Next Follow-up Date (tomorrow or later) to schedule.')
+        }
+      }
+
+      if (effectiveResolutionOutcome === 'reason_recorded' && cleanResponse.length < 3) {
+        throw new Error('Please enter or select the customer response/reason (at least 3 characters).')
+      }
+
       if (isLiveDatabase) {
         if (!supabase) throw new Error('Supabase client is not available.')
         const { data, error } = await supabase.rpc('record_order_payment_followup', {
@@ -3674,12 +3803,13 @@ export function AdminDataProvider({ children }) {
           p_promised_amount: numericPromisedAmount,
           p_promised_date: cleanPromisedDate || null,
           p_next_followup_date: cleanNextFollowupDate || null,
-          p_customer_response: customerResponse ? String(customerResponse).trim() : null,
-          p_call_notes: cleanNotes
+          p_customer_response: cleanResponse || null,
+          p_call_notes: cleanNotes,
+          p_resolution_outcome: effectiveResolutionOutcome
         })
 
         if (error) throw error
-        await loadAdminOrders()
+        await Promise.all([loadAdminOrders(), loadFollowupBadgeStatus()])
         return data?.followup || data
       }
 
@@ -3692,16 +3822,24 @@ export function AdminDataProvider({ children }) {
             throw new Error('Cannot record payment follow-up for a cancelled, binned, or removed order.')
           }
           const remaining = calculateOutstandingBalance(o)
+          const existing = Array.isArray(o.order_payment_followups) ? o.order_payment_followups : []
+          const existingPayments = Array.isArray(o.order_payments) ? o.order_payments : []
+          const prevSummary = computePaymentFollowupSummary(o, existing, new Date(), existingPayments)
+
           if (remaining <= 0) {
-            throw new Error('Order has no remaining unpaid balance.')
+            const allowPostPaymentResolution =
+              (prevSummary.is_followup_unresolved &&
+                ['completed', 'reason_recorded', 'next_followup_scheduled'].includes(effectiveResolutionOutcome)) ||
+              entryKind === 'dispute_or_hold' ||
+              entryKind === 'followup_completed'
+            if (!allowPostPaymentResolution || cleanPromisedDate || numericPromisedAmount !== null) {
+              throw new Error('Order has no remaining unpaid balance for payment promises.')
+            }
           }
           if (numericPromisedAmount !== null && numericPromisedAmount > remaining) {
             throw new Error(`Promised amount (₹${numericPromisedAmount}) cannot exceed remaining balance (₹${remaining}).`)
           }
 
-          const existing = Array.isArray(o.order_payment_followups) ? o.order_payment_followups : []
-          const existingPayments = Array.isArray(o.order_payments) ? o.order_payments : []
-          const prevSummary = computePaymentFollowupSummary(o, existing, new Date(), existingPayments)
           const promises = existing.filter((f) => Boolean(getIstDateString(f.promised_date)))
           const prevPromise = promises.length > 0 ? promises[promises.length - 1] : null
           const isExtension = Boolean(
@@ -3715,6 +3853,7 @@ export function AdminDataProvider({ children }) {
             order_id: orderId,
             sequence_no: existing.length + 1,
             entry_kind: resolvedKind,
+            resolution_outcome: effectiveResolutionOutcome,
             promised_amount: numericPromisedAmount,
             promised_date: cleanPromisedDate || null,
             next_followup_date: cleanNextFollowupDate || null,
@@ -3722,7 +3861,7 @@ export function AdminDataProvider({ children }) {
             previous_promised_date: isExtension ? (prevPromise?.promised_date ?? null) : null,
             is_extension: isExtension,
             balance_at_entry: remaining,
-            customer_response: customerResponse ? String(customerResponse).trim() : null,
+            customer_response: cleanResponse || null,
             call_notes: cleanNotes,
             created_by: adminUser?.id || 'demo-staff',
             created_by_name: adminUser?.full_name || 'Admin',
@@ -3741,7 +3880,7 @@ export function AdminDataProvider({ children }) {
       )
       return createdEntry
     },
-    [isLiveDatabase, adminUser, loadAdminOrders]
+    [isLiveDatabase, adminUser, loadAdminOrders, loadFollowupBadgeStatus]
   )
 
   // 7. Load Specific Order Details (Payments, Follow-ups, Attachments & Shares on demand)
@@ -4641,6 +4780,8 @@ export function AdminDataProvider({ children }) {
     loadAdminStaff,
     loadAdminServiceRequests,
     loadAdminOrders,
+    loadFollowupBadgeStatus,
+    followupBadgeStatus,
     findCategory,
 
     // Product Mutators

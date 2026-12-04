@@ -30,6 +30,8 @@ import {
   getFollowupListPillInfo,
   getIstDateString,
   PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS,
+  FOLLOWUP_RESOLUTION_OUTCOMES,
+  FOLLOWUP_RESOLUTION_LABELS,
   PROMISE_STATUS_LABELS,
   CUSTOMER_RESPONSE_PRESETS
 } from '../../utils/paymentFollowupHelper.js'
@@ -74,6 +76,7 @@ export default function AdminOrdersPage() {
     cancelSalesOrder,
     recordOrderPayment,
     recordOrderPaymentFollowup,
+    loadFollowupBadgeStatus,
     getOrderAttachmentDownloadUrl,
     getOrderAttachmentPreviewUrl,
     approveOrderAttachmentShareability,
@@ -188,6 +191,7 @@ export default function AdminOrdersPage() {
     isOpen: false,
     order: null,
     entryKind: 'initial_promise',
+    resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
     promisedAmount: '',
     promisedDate: '',
     nextFollowupDate: '',
@@ -288,19 +292,30 @@ export default function AdminOrdersPage() {
     const remaining = calculateOutstandingBalance(order)
     const hasOpenPromise = Boolean(summary.has_open_unfulfilled_promise)
     const istToday = getIstDateString()
+    const isPaidPostFollowup = remaining <= 0
 
     setFollowupModal({
       isOpen: true,
       order,
-      entryKind: hasOpenPromise ? 'promise_extension' : 'initial_promise',
+      entryKind: isPaidPostFollowup
+        ? 'followup_completed'
+        : hasOpenPromise
+          ? 'promise_extension'
+          : 'initial_promise',
+      resolutionOutcome: isPaidPostFollowup
+        ? FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+        : FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
       promisedAmount:
-        hasOpenPromise && summary.latest_promise_remaining_amount != null && summary.latest_promise_remaining_amount > 0
+        !isPaidPostFollowup &&
+        hasOpenPromise &&
+        summary.latest_promise_remaining_amount != null &&
+        summary.latest_promise_remaining_amount > 0
           ? String(summary.latest_promise_remaining_amount)
-          : remaining > 0
+          : !isPaidPostFollowup && remaining > 0
             ? String(remaining)
             : '',
-      promisedDate: istToday || '',
-      nextFollowupDate: istToday || '',
+      promisedDate: isPaidPostFollowup ? '' : istToday || '',
+      nextFollowupDate: '',
       customerResponse: '',
       callNotes: '',
       error: null,
@@ -313,6 +328,7 @@ export default function AdminOrdersPage() {
       isOpen: false,
       order: null,
       entryKind: 'initial_promise',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
       promisedAmount: '',
       promisedDate: '',
       nextFollowupDate: '',
@@ -328,20 +344,46 @@ export default function AdminOrdersPage() {
     if (!followupModal.order || !canCreateFollowups) return
 
     const remaining = calculateOutstandingBalance(followupModal.order)
-    if (remaining <= 0) {
-      setFollowupModal((prev) => ({ ...prev, error: 'Order balance is already settled.' }))
-      return
-    }
-
-    const cleanNotes = (followupModal.callNotes || '').trim()
-    if (cleanNotes.length < 3) {
-      setFollowupModal((prev) => ({ ...prev, error: 'Please enter call notes (at least 3 characters).' }))
-      return
-    }
+    const modalSummary = computePaymentFollowupSummary(followupModal.order)
+    const effectiveOutcome =
+      followupModal.entryKind === 'followup_completed'
+        ? FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+        : followupModal.resolutionOutcome || FOLLOWUP_RESOLUTION_OUTCOMES.PENDING
 
     const rawAmt = String(followupModal.promisedAmount || '').trim()
     const hasAmt = rawAmt !== ''
     const numAmt = hasAmt ? Number(rawAmt) : null
+
+    if (remaining <= 0) {
+      const canResolvePostPayment =
+        modalSummary.is_followup_unresolved &&
+        [
+          FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED,
+          FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED,
+          FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED
+        ].includes(effectiveOutcome)
+      if (!canResolvePostPayment || hasAmt || followupModal.promisedDate) {
+        setFollowupModal((prev) => ({
+          ...prev,
+          error: 'Order balance is already settled. Use Follow-up Completed / Reason Recorded to resolve post-payment follow-ups without logging a promise.'
+        }))
+        return
+      }
+    }
+
+    const cleanNotes = (followupModal.callNotes || '').trim()
+    if (effectiveOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED) {
+      if (cleanNotes.length < 5) {
+        setFollowupModal((prev) => ({
+          ...prev,
+          error: 'Please enter completion reason/notes (at least 5 characters) to mark follow-up completed.'
+        }))
+        return
+      }
+    } else if (cleanNotes.length < 3) {
+      setFollowupModal((prev) => ({ ...prev, error: 'Please enter call notes (at least 3 characters).' }))
+      return
+    }
 
     if (hasAmt && (Number.isNaN(numAmt) || numAmt <= 0)) {
       setFollowupModal((prev) => ({ ...prev, error: 'Promised amount must be greater than zero.' }))
@@ -361,10 +403,38 @@ export default function AdminOrdersPage() {
       }))
       return
     }
-    if (['initial_promise', 'promise_extension'].includes(followupModal.entryKind) && !followupModal.promisedDate) {
+    if (
+      remaining > 0 &&
+      effectiveOutcome !== FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED &&
+      ['initial_promise', 'promise_extension'].includes(followupModal.entryKind) &&
+      !followupModal.promisedDate
+    ) {
       setFollowupModal((prev) => ({
         ...prev,
         error: 'Please choose a promised payment date for this promise/extension entry.'
+      }))
+      return
+    }
+
+    const istToday = getIstDateString()
+    if (effectiveOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED) {
+      const cleanNextDate = getIstDateString(followupModal.nextFollowupDate)
+      if (!cleanNextDate || cleanNextDate <= istToday) {
+        setFollowupModal((prev) => ({
+          ...prev,
+          error: 'Please choose a future Next Follow-up Date (tomorrow or later IST) to schedule.'
+        }))
+        return
+      }
+    }
+
+    if (
+      effectiveOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED &&
+      (followupModal.customerResponse || '').trim().length < 3
+    ) {
+      setFollowupModal((prev) => ({
+        ...prev,
+        error: 'Please enter or select the customer response/reason (at least 3 characters).'
       }))
       return
     }
@@ -374,20 +444,26 @@ export default function AdminOrdersPage() {
       await recordOrderPaymentFollowup({
         orderId: followupModal.order.id,
         entryKind: followupModal.entryKind,
-        promisedAmount: numAmt,
-        promisedDate: followupModal.promisedDate || null,
+        promisedAmount: remaining > 0 ? numAmt : null,
+        promisedDate: remaining > 0 ? followupModal.promisedDate || null : null,
         nextFollowupDate: followupModal.nextFollowupDate || null,
         customerResponse: followupModal.customerResponse.trim() || null,
-        callNotes: cleanNotes
+        callNotes: cleanNotes,
+        resolutionOutcome: effectiveOutcome
       })
 
       showToast(
-        followupModal.entryKind === 'promise_extension'
-          ? 'Payment promise extension recorded in immutable history.'
-          : 'Payment follow-up logged successfully.'
+        effectiveOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+          ? 'Collection follow-up marked completed in immutable history.'
+          : followupModal.entryKind === 'promise_extension'
+            ? 'Payment promise extension recorded in immutable history.'
+            : 'Payment follow-up logged successfully.'
       )
       if (loadOrderDetails) {
         await loadOrderDetails(followupModal.order.id)
+      }
+      if (loadFollowupBadgeStatus) {
+        await loadFollowupBadgeStatus()
       }
       handleCloseFollowupModal()
     } catch (err) {
@@ -400,7 +476,7 @@ export default function AdminOrdersPage() {
         ...prev,
         isSubmitting: false,
         error: isMissingRpc
-          ? 'Database migration pending: Apply migration 20261204000001_order_payment_followups.sql to Supabase to enable live follow-up saving.'
+          ? 'Database migration pending: Apply migrations 20261204000001 and 20261204000002 to Supabase to enable live follow-up saving.'
           : rawMessage
       }))
     }
@@ -842,20 +918,22 @@ export default function AdminOrdersPage() {
     return calculateMonthlyCycleMetrics(orders, currentCalendarMonth, currentCalendarYear, true)
   }, [orders, currentCalendarMonth, currentCalendarYear])
 
-  // Follow-up Reminder Counts across non-bin operational orders (All 7 staff roles)
+  // Follow-up Reminder Counts across non-bin operational orders (Superadmin, Admin, HR, Accounts)
   const followupAlertCounts = useMemo(() => {
     if (!canViewFollowups) {
-      return { dueToday: 0, overdue: 0 }
+      return { unresolved: 0, dueToday: 0, overdue: 0 }
     }
+    let unresolved = 0
     let dueToday = 0
     let overdue = 0
     for (const o of cycleOrders) {
       if (o.is_in_bin || o.is_removed || o.status === 'cancelled') continue
       const summary = computePaymentFollowupSummary(o)
+      if (summary.is_followup_unresolved) unresolved += 1
       if (summary.is_followup_due_today) dueToday += 1
       if (summary.is_promise_overdue) overdue += 1
     }
-    return { dueToday, overdue }
+    return { unresolved, dueToday, overdue }
   }, [cycleOrders, canViewFollowups])
 
   // Filtered Orders within active cycle (Strictly Increasing Numerical Order Sequence)
@@ -879,9 +957,10 @@ export default function AdminOrdersPage() {
         return false
       }
 
-      // Follow-up & Promise filter (all 7 authorized staff roles)
+      // Follow-up & Promise filter (Superadmin, Admin, HR, Accounts)
       if (canViewFollowups && followupFilter !== 'all') {
         const summary = computePaymentFollowupSummary(o)
+        if (followupFilter === 'unresolved' && !summary.is_followup_unresolved) return false
         if (followupFilter === 'due_today' && !summary.is_followup_due_today) return false
         if (followupFilter === 'overdue' && !summary.is_promise_overdue) return false
         if (followupFilter === 'has_promise' && !summary.latest_promised_date) return false
@@ -1275,10 +1354,43 @@ export default function AdminOrdersPage() {
                 onChange={(e) => setFollowupFilter(e.target.value)}
               >
                 <option value="all">All Follow-ups</option>
+                <option value="unresolved">Pending Action ({followupAlertCounts.unresolved})</option>
                 <option value="due_today">Follow-up Today ({followupAlertCounts.dueToday})</option>
                 <option value="overdue">Overdue Promises ({followupAlertCounts.overdue})</option>
                 <option value="has_promise">Has Active Promise</option>
               </select>
+
+              {followupAlertCounts.unresolved > 0 && (
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={() => setFollowupFilter((prev) => (prev === 'unresolved' ? 'all' : 'unresolved'))}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    borderRadius: '999px',
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    background: followupFilter === 'unresolved' ? '#fee2e2' : '#fff5f5',
+                    borderColor: '#f87171',
+                    color: '#991b1b'
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      background: '#dc2626',
+                      display: 'inline-block'
+                    }}
+                  />
+                  <span>Pending Follow-up ({followupAlertCounts.unresolved})</span>
+                </button>
+              )}
 
               {followupAlertCounts.dueToday > 0 && (
                 <button
@@ -2430,9 +2542,15 @@ export default function AdminOrdersPage() {
                       displayOrder.status !== 'cancelled' &&
                       !displayOrder.is_in_bin &&
                       !displayOrder.is_removed &&
-                      (hasFinancialVisibility ? currentBal > 0 : orderFollowupSummary.is_eligible)
+                      ((hasFinancialVisibility ? currentBal > 0 : orderFollowupSummary.is_eligible) ||
+                        orderFollowupSummary.is_followup_unresolved)
                     const canLogFollowup = canCreateFollowups && isOrderEligibleForFollowup
                     const hasOpenUnfulfilledPromise = Boolean(orderFollowupSummary.has_open_unfulfilled_promise)
+                    const istToday = getIstDateString()
+                    const isFutureScheduled =
+                      orderFollowupSummary.last_resolution_outcome === 'next_followup_scheduled' &&
+                      orderFollowupSummary.next_followup_date &&
+                      orderFollowupSummary.next_followup_date > istToday
                     return (
                       <div
                         className="order-promise-tracker-card"
@@ -2440,12 +2558,12 @@ export default function AdminOrdersPage() {
                           marginTop: '12px',
                           background: orderFollowupSummary.is_promise_overdue
                             ? '#fef2f2'
-                            : orderFollowupSummary.is_followup_due_today
+                            : orderFollowupSummary.is_followup_due_today || orderFollowupSummary.is_followup_unresolved
                               ? '#fff1f2'
                               : '#f8fafc',
                           border: orderFollowupSummary.is_promise_overdue
                             ? '1px solid #fca5a5'
-                            : orderFollowupSummary.is_followup_due_today
+                            : orderFollowupSummary.is_followup_due_today || orderFollowupSummary.is_followup_unresolved
                               ? '1px solid #fecdd3'
                               : '1px solid #e2e8f0',
                           borderRadius: '8px',
@@ -2490,6 +2608,57 @@ export default function AdminOrdersPage() {
                                 }}
                               >
                                 OVERDUE PROMISE
+                              </span>
+                            )}
+                            {orderFollowupSummary.is_followup_unresolved &&
+                              !orderFollowupSummary.is_followup_due_today &&
+                              !orderFollowupSummary.is_promise_overdue && (
+                                <span
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '2px 8px',
+                                    borderRadius: '999px',
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    background: '#fee2e2',
+                                    color: '#991b1b'
+                                  }}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#dc2626', display: 'inline-block' }}
+                                  />
+                                  Action Pending Resolution
+                                </span>
+                              )}
+                            {isFutureScheduled && (
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  background: '#e0f2fe',
+                                  color: '#0369a1'
+                                }}
+                              >
+                                Scheduled: {formatIstCalendarDate(orderFollowupSummary.next_followup_date)}
+                              </span>
+                            )}
+                            {orderFollowupSummary.last_resolution_outcome === 'completed' && (
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  background: '#dcfce7',
+                                  color: '#166534'
+                                }}
+                              >
+                                ✓ Follow-up Completed
                               </span>
                             )}
                             {orderFollowupSummary.is_latest_promise_fulfilled && (
@@ -2694,6 +2863,10 @@ export default function AdminOrdersPage() {
                             const promiseStatusLabel = entry.promise_status
                               ? PROMISE_STATUS_LABELS[entry.promise_status] || entry.promise_status
                               : null
+                            const resolutionLabel =
+                              entry.resolution_outcome && FOLLOWUP_RESOLUTION_LABELS[entry.resolution_outcome]
+                                ? FOLLOWUP_RESOLUTION_LABELS[entry.resolution_outcome]
+                                : null
                             const isFulfilledStatus = ['fulfilled', 'fulfilled_late'].includes(entry.promise_status)
                             const isMissedOrOverdue = ['missed', 'overdue'].includes(entry.promise_status)
                             return (
@@ -2721,6 +2894,30 @@ export default function AdminOrdersPage() {
                                     >
                                       #{entry.sequence_no || '—'} • {kindLabel}
                                     </span>
+                                    {resolutionLabel && (
+                                      <span
+                                        style={{
+                                          fontSize: '11px',
+                                          fontWeight: 600,
+                                          padding: '2px 7px',
+                                          borderRadius: '4px',
+                                          background:
+                                            entry.resolution_outcome === 'completed'
+                                              ? '#dcfce7'
+                                              : entry.resolution_outcome === 'pending'
+                                                ? '#fef2f2'
+                                                : '#eff6ff',
+                                          color:
+                                            entry.resolution_outcome === 'completed'
+                                              ? '#166534'
+                                              : entry.resolution_outcome === 'pending'
+                                                ? '#b91c1c'
+                                                : '#1d4ed8'
+                                        }}
+                                      >
+                                        {resolutionLabel}
+                                      </span>
+                                    )}
                                     {promiseStatusLabel && (
                                       <span
                                         style={{
@@ -3790,56 +3987,119 @@ export default function AdminOrdersPage() {
                         id="followup-entry-kind"
                         className="form-select"
                         value={followupModal.entryKind}
-                        onChange={(e) => setFollowupModal((prev) => ({ ...prev, entryKind: e.target.value }))}
+                        onChange={(e) => {
+                          const nextKind = e.target.value
+                          setFollowupModal((prev) => ({
+                            ...prev,
+                            entryKind: nextKind,
+                            resolutionOutcome:
+                              nextKind === 'followup_completed'
+                                ? FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                                : prev.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                                  ? FOLLOWUP_RESOLUTION_OUTCOMES.PENDING
+                                  : prev.resolutionOutcome
+                          }))
+                        }}
                         disabled={followupModal.isSubmitting}
                       >
-                        {Object.entries(PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS).map(([k, label]) => (
-                          <option key={k} value={k}>
-                            {label}
-                          </option>
-                        ))}
+                        {Object.entries(PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS)
+                          .filter(([k]) => modalBalance > 0 || ['followup_completed', 'dispute_or_hold', 'followup_call'].includes(k))
+                          .map(([k, label]) => (
+                            <option key={k} value={k}>
+                              {label}
+                            </option>
+                          ))}
                       </select>
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
-                      <div className="form-group" style={{ margin: 0 }}>
-                        <label htmlFor="followup-promised-amount" className="form-label" style={{ fontWeight: 600 }}>
-                          Promised Amount (₹)
-                        </label>
-                        <input
-                          id="followup-promised-amount"
-                          type="number"
-                          min="0.01"
-                          max={modalBalance}
-                          step="0.01"
-                          className="form-input"
-                          value={followupModal.promisedAmount}
-                          onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedAmount: e.target.value }))}
-                          disabled={followupModal.isSubmitting}
-                          placeholder={`Up to ₹${modalBalance.toFixed(2)}`}
-                        />
-                      </div>
-
-                      <div className="form-group" style={{ margin: 0 }}>
-                        <label htmlFor="followup-promised-date" className="form-label" style={{ fontWeight: 600 }}>
-                          Promised Date (IST){' '}
-                          {['initial_promise', 'promise_extension'].includes(followupModal.entryKind) ? '*' : ''}
-                        </label>
-                        <input
-                          id="followup-promised-date"
-                          type="date"
-                          className="form-input"
-                          value={followupModal.promisedDate}
-                          onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedDate: e.target.value }))}
-                          disabled={followupModal.isSubmitting}
-                          required={['initial_promise', 'promise_extension'].includes(followupModal.entryKind)}
-                        />
-                      </div>
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="followup-resolution-outcome" className="form-label" style={{ fontWeight: 600 }}>
+                        Follow-up Resolution Status *
+                      </label>
+                      <select
+                        id="followup-resolution-outcome"
+                        className="form-select"
+                        value={
+                          followupModal.entryKind === 'followup_completed'
+                            ? FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                            : followupModal.resolutionOutcome
+                        }
+                        onChange={(e) => {
+                          const nextOutcome = e.target.value
+                          setFollowupModal((prev) => ({
+                            ...prev,
+                            resolutionOutcome: nextOutcome,
+                            entryKind:
+                              nextOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED && prev.entryKind === 'initial_promise'
+                                ? 'followup_completed'
+                                : prev.entryKind
+                          }))
+                        }}
+                        disabled={followupModal.isSubmitting || followupModal.entryKind === 'followup_completed'}
+                      >
+                        <option value={FOLLOWUP_RESOLUTION_OUTCOMES.PENDING}>
+                          Keep Pending / Promise Only (Keeps Red Dot Until Resolved)
+                        </option>
+                        <option value={FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED}>
+                          Next Follow-up Scheduled (Resolves Today Until Scheduled IST Date)
+                        </option>
+                        <option value={FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED}>
+                          Customer Reason &amp; Outcome Recorded (Resolves Current Action)
+                        </option>
+                        <option value={FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED}>
+                          Follow-up Completed (Closes Alert With Completion Reason)
+                        </option>
+                      </select>
                     </div>
+
+                    {modalBalance > 0 && followupModal.entryKind !== 'followup_completed' && (
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label htmlFor="followup-promised-amount" className="form-label" style={{ fontWeight: 600 }}>
+                            Promised Amount (₹)
+                          </label>
+                          <input
+                            id="followup-promised-amount"
+                            type="number"
+                            min="0.01"
+                            max={modalBalance}
+                            step="0.01"
+                            className="form-input"
+                            value={followupModal.promisedAmount}
+                            onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedAmount: e.target.value }))}
+                            disabled={followupModal.isSubmitting}
+                            placeholder={`Up to ₹${modalBalance.toFixed(2)}`}
+                          />
+                        </div>
+
+                        <div className="form-group" style={{ margin: 0 }}>
+                          <label htmlFor="followup-promised-date" className="form-label" style={{ fontWeight: 600 }}>
+                            Promised Date (IST){' '}
+                            {['initial_promise', 'promise_extension'].includes(followupModal.entryKind) &&
+                            followupModal.resolutionOutcome !== FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                              ? '*'
+                              : ''}
+                          </label>
+                          <input
+                            id="followup-promised-date"
+                            type="date"
+                            className="form-input"
+                            value={followupModal.promisedDate}
+                            onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedDate: e.target.value }))}
+                            disabled={followupModal.isSubmitting}
+                            required={
+                              ['initial_promise', 'promise_extension'].includes(followupModal.entryKind) &&
+                              followupModal.resolutionOutcome !== FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                            }
+                          />
+                        </div>
+                      </div>
+                    )}
 
                     <div className="form-group" style={{ margin: 0 }}>
                       <label htmlFor="followup-next-date" className="form-label" style={{ fontWeight: 600 }}>
-                        Next Follow-up Date (IST Reminder)
+                        Next Follow-up Date (IST Reminder){' '}
+                        {followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED ? '*' : ''}
                       </label>
                       <input
                         id="followup-next-date"
@@ -3848,12 +4108,14 @@ export default function AdminOrdersPage() {
                         value={followupModal.nextFollowupDate}
                         onChange={(e) => setFollowupModal((prev) => ({ ...prev, nextFollowupDate: e.target.value }))}
                         disabled={followupModal.isSubmitting}
+                        required={followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.NEXT_FOLLOWUP_SCHEDULED}
                       />
                     </div>
 
                     <div className="form-group" style={{ margin: 0 }}>
                       <label htmlFor="followup-customer-response" className="form-label" style={{ fontWeight: 600 }}>
-                        Customer Response (Optional)
+                        Customer Response / Reason{' '}
+                        {followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED ? '*' : '(Optional)'}
                       </label>
                       <input
                         id="followup-customer-response"
@@ -3863,6 +4125,7 @@ export default function AdminOrdersPage() {
                         value={followupModal.customerResponse}
                         onChange={(e) => setFollowupModal((prev) => ({ ...prev, customerResponse: e.target.value }))}
                         disabled={followupModal.isSubmitting}
+                        required={followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED}
                         placeholder="Select or type customer response..."
                       />
                       <datalist id="followup-response-presets">
@@ -3874,7 +4137,10 @@ export default function AdminOrdersPage() {
 
                     <div className="form-group" style={{ margin: 0 }}>
                       <label htmlFor="followup-call-notes" className="form-label" style={{ fontWeight: 600 }}>
-                        Call Notes &amp; Outcome *
+                        {followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED ||
+                        followupModal.entryKind === 'followup_completed'
+                          ? 'Completion Reason & Outcome Notes *'
+                          : 'Call Notes & Outcome *'}
                       </label>
                       <textarea
                         id="followup-call-notes"
