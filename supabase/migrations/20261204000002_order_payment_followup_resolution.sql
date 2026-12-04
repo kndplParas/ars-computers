@@ -38,6 +38,15 @@ BEGIN
     CHECK (resolution_outcome IN ('pending', 'next_followup_scheduled', 'reason_recorded', 'completed'));
 
   ALTER TABLE public.order_payment_followups
+    DROP CONSTRAINT IF EXISTS chk_order_payment_followups_schedule_requires_date;
+  ALTER TABLE public.order_payment_followups
+    ADD CONSTRAINT chk_order_payment_followups_schedule_requires_date
+    CHECK (
+      resolution_outcome <> 'next_followup_scheduled'
+      OR next_followup_date IS NOT NULL
+    );
+
+  ALTER TABLE public.order_payment_followups
     DROP CONSTRAINT IF EXISTS order_payment_followups_entry_kind_check;
   ALTER TABLE public.order_payment_followups
     ADD CONSTRAINT order_payment_followups_entry_kind_check
@@ -59,7 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_order_payment_followups_resolution
 -- ----------------------------------------------------------------------------
 -- 2. EXTEND order_activities ACTIVITY TYPE CHECK CONSTRAINT (Additive)
 -- ----------------------------------------------------------------------------
--- Preserves all 25 activity types from 20261204000001 and adds
+-- Preserves all existing/legacy activity types across active RPCs and adds
 -- ORDER_PAYMENT_FOLLOWUP_RESOLVED and ORDER_PAYMENT_FOLLOWUP_COMPLETED.
 DO $$
 BEGIN
@@ -72,7 +81,9 @@ BEGIN
       'ORDER_COMPLETION_APPROVED'::text,
       'ORDER_CANCELLED'::text,
       'ORDER_PAYMENT_RECORDED'::text,
+      'PAYMENT_RECORDED'::text,
       'ORDER_ATTACHMENT_ADDED'::text,
+      'ATTACHMENT_UPLOADED'::text,
       'ATTACHMENT_SHARE_REQUESTED'::text,
       'ATTACHMENT_SHARE_REJECTED'::text,
       'ATTACHMENT_MARKED_CUSTOMER_SHAREABLE'::text,
@@ -82,6 +93,7 @@ BEGIN
       'ORDER_EDITED'::text,
       'ORDER_ENGINEER_ASSIGNED'::text,
       'ORDER_ENGINEER_REASSIGNED'::text,
+      'ORDER_ENGINEER_UNASSIGNED'::text,
       'ORDER_REMOVED'::text,
       'ORDER_RESTORED'::text,
       'ORDER_DELETION_REQUESTED'::text,
@@ -131,6 +143,8 @@ DECLARE
 
   v_lp_target NUMERIC(12, 2) := 0;
   v_lp_fulfilled BOOLEAN := false;
+  v_is_post_payment_thread BOOLEAN := false;
+  v_has_post_payment_unresolved BOOLEAN := false;
   v_is_unresolved BOOLEAN := false;
   v_is_due_today BOOLEAN := false;
   v_is_overdue BOOLEAN := false;
@@ -204,23 +218,54 @@ BEGIN
     v_is_unresolved := false;
     v_is_due_today := false;
     v_is_overdue := false;
+    v_has_post_payment_unresolved := false;
   ELSIF v_outstanding <= 0 THEN
-    -- Fully paid orders stop normal collection reminders unless a separate
-    -- post-payment follow-up entry remains explicitly pending after final payment.
-    IF v_last_order_payment_at IS NOT NULL
-       AND v_lf.created_at > v_last_order_payment_at
-       AND v_lf.resolution_outcome = 'pending' THEN
-      v_is_unresolved := true;
-      v_is_due_today := (v_lf.next_followup_date IS NULL OR v_lf.next_followup_date <= p_ist_today);
-    ELSIF v_last_order_payment_at IS NOT NULL
-       AND v_lf.created_at > v_last_order_payment_at
-       AND v_lf.resolution_outcome = 'next_followup_scheduled'
-       AND v_lf.next_followup_date <= p_ist_today THEN
-      v_is_unresolved := true;
-      v_is_due_today := true;
+    -- Fully paid orders stop ordinary collection reminders. Only a separate valid
+    -- post-payment follow-up thread (logged after final payment, or a dispute_or_hold
+    -- thread on a settled order with zero payment-ledger rows) stays active until resolved.
+    IF v_last_order_payment_at IS NOT NULL THEN
+      v_is_post_payment_thread := (v_lf.created_at > v_last_order_payment_at);
     ELSE
+      SELECT EXISTS (
+        SELECT 1
+        FROM public.order_payment_followups f_post
+        WHERE f_post.order_id = p_order_id
+          AND f_post.entry_kind = 'dispute_or_hold'
+          AND f_post.sequence_no <= v_lf.sequence_no
+      ) INTO v_is_post_payment_thread;
+    END IF;
+
+    IF NOT v_is_post_payment_thread THEN
       v_is_unresolved := false;
       v_is_due_today := false;
+      v_has_post_payment_unresolved := false;
+    ELSIF v_lf.resolution_outcome = 'completed' OR v_lf.entry_kind = 'followup_completed' THEN
+      v_is_unresolved := false;
+      v_is_due_today := false;
+      v_has_post_payment_unresolved := false;
+    ELSIF v_lf.resolution_outcome = 'next_followup_scheduled' THEN
+      IF v_lf.next_followup_date IS NULL OR v_lf.next_followup_date <= p_ist_today THEN
+        v_is_unresolved := true;
+        v_is_due_today := true;
+      ELSE
+        v_is_unresolved := false;
+        v_is_due_today := false;
+      END IF;
+      v_has_post_payment_unresolved := v_is_unresolved;
+    ELSIF v_lf.resolution_outcome = 'reason_recorded' THEN
+      IF v_lf.next_followup_date IS NOT NULL AND v_lf.next_followup_date <= p_ist_today THEN
+        v_is_unresolved := true;
+        v_is_due_today := true;
+      ELSE
+        v_is_unresolved := false;
+        v_is_due_today := false;
+      END IF;
+      v_has_post_payment_unresolved := v_is_unresolved;
+    ELSE
+      -- 'pending' post-payment follow-up stays unresolved regardless of next_followup_date
+      v_is_unresolved := true;
+      v_is_due_today := (v_lf.next_followup_date IS NULL OR v_lf.next_followup_date <= p_ist_today);
+      v_has_post_payment_unresolved := true;
     END IF;
     v_is_overdue := false;
   ELSE
@@ -239,14 +284,15 @@ BEGIN
         v_is_due_today := false;
       END IF;
       v_is_overdue := (
-        v_lp.id IS NOT NULL
-        AND v_lp.sequence_no >= v_lf.sequence_no
+        v_lf.next_followup_date IS NOT NULL
+        AND v_lf.next_followup_date <= p_ist_today
+        AND v_lp.id IS NOT NULL
         AND NOT v_lp_fulfilled
         AND v_lp.promised_date < p_ist_today
       );
     ELSIF v_lf.resolution_outcome = 'next_followup_scheduled' THEN
       -- Future scheduled follow-up suppresses active alert until scheduled IST date arrives.
-      IF v_lf.next_followup_date <= p_ist_today THEN
+      IF v_lf.next_followup_date IS NULL OR v_lf.next_followup_date <= p_ist_today THEN
         v_is_unresolved := true;
         v_is_due_today := true;
       ELSE
@@ -254,8 +300,6 @@ BEGIN
         v_is_due_today := false;
       END IF;
 
-      -- Past unfulfilled promises stay non-overdue while an explicit future schedule
-      -- is ahead, unless the latest promise itself expired on/after the scheduled follow-up.
       v_is_overdue := (
         v_lp.id IS NOT NULL
         AND NOT v_lp_fulfilled
@@ -305,7 +349,9 @@ BEGIN
     'last_followup_by_role', v_lf.created_by_role,
     'last_entry_kind', v_lf.entry_kind,
     'last_customer_response', v_lf.customer_response,
+    'last_resolution_outcome', v_lf.resolution_outcome,
     'latest_resolution_outcome', v_lf.resolution_outcome,
+    'has_post_payment_unresolved', v_has_post_payment_unresolved,
     'is_followup_unresolved', v_is_unresolved,
     'is_followup_due_today', v_is_due_today,
     'is_promise_overdue', v_is_overdue
@@ -433,7 +479,13 @@ BEGIN
 
   IF v_clean_kind = 'followup_completed' THEN
     v_clean_outcome := 'completed';
-  ELSIF v_clean_outcome = 'completed' AND p_promised_date IS NULL THEN
+  ELSIF v_clean_outcome = 'completed'
+    AND p_promised_date IS NULL
+    AND (
+      p_entry_kind IS NULL
+      OR pg_catalog.btrim(p_entry_kind) = ''
+      OR v_clean_kind IN ('initial_promise', 'followup_call')
+    ) THEN
     v_clean_kind := 'followup_completed';
   END IF;
 
@@ -453,7 +505,26 @@ BEGIN
       SELECT 1
       FROM public.order_payment_followups f
       WHERE f.order_id = p_order_id
-        AND (v_last_payment_at IS NULL OR f.created_at > v_last_payment_at)
+        AND f.resolution_outcome <> 'completed'
+        AND f.entry_kind <> 'followup_completed'
+        AND (
+          (v_last_payment_at IS NOT NULL AND f.created_at > v_last_payment_at)
+          OR (
+            v_last_payment_at IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM public.order_payment_followups f_post
+              WHERE f_post.order_id = p_order_id
+                AND f_post.entry_kind = 'dispute_or_hold'
+                AND f_post.sequence_no <= f.sequence_no
+            )
+          )
+        )
+        AND f.sequence_no = (
+          SELECT MAX(f2.sequence_no)
+          FROM public.order_payment_followups f2
+          WHERE f2.order_id = p_order_id
+        )
     ) INTO v_has_open_post_payment_followup;
 
     IF NOT v_has_open_post_payment_followup AND v_clean_kind <> 'dispute_or_hold' THEN
@@ -1197,5 +1268,7 @@ BEGIN
     END IF;
   END IF;
 END $$;
+
+NOTIFY pgrst, 'reload schema';
 
 COMMIT;

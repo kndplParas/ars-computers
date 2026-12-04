@@ -145,12 +145,24 @@ function createFollowupSimulator() {
       const prevSummary = computePaymentFollowupSummary(order, existing, refDate, orderPays)
 
       if (remaining <= 0) {
-        const allowPostPay =
-          entryKind === 'followup_completed' ||
-          entryKind === 'dispute_or_hold' ||
-          (prevSummary.is_followup_unresolved &&
-            ['completed', 'reason_recorded', 'next_followup_scheduled'].includes(effectiveOutcome))
-        if (!allowPostPay || promisedDate || (promisedAmount !== null && promisedAmount !== undefined)) {
+        const lastPaymentAt = orderPays.reduce((maxMs, p) => {
+          const ms = new Date(p.received_at || p.created_at || 0).getTime()
+          return ms > maxMs ? ms : maxMs
+        }, 0)
+        const latestRow = existing.length > 0 ? existing[existing.length - 1] : null
+        const hasOpenPostPayment = Boolean(
+          latestRow &&
+            latestRow.resolution_outcome !== 'completed' &&
+            latestRow.entry_kind !== 'followup_completed' &&
+            ((lastPaymentAt > 0 && new Date(latestRow.created_at || 0).getTime() > lastPaymentAt) ||
+              (lastPaymentAt === 0 && existing.some((f) => f.entry_kind === 'dispute_or_hold')))
+        )
+        if (
+          (!hasOpenPostPayment && entryKind !== 'dispute_or_hold') ||
+          promisedDate ||
+          (promisedAmount !== null && promisedAmount !== undefined) ||
+          ['initial_promise', 'promise_extension'].includes(entryKind)
+        ) {
           throw new Error('check_violation: no unpaid balance')
         }
       }
@@ -187,7 +199,12 @@ function createFollowupSimulator() {
       const isExtension = Boolean(
         promisedDate && (entryKind === 'promise_extension' || (latestPrev && !prevSummary.is_latest_promise_fulfilled))
       )
-      const normalizedKind = isExtension && entryKind === 'initial_promise' ? 'promise_extension' : entryKind
+      const normalizedKind =
+        isExtension && entryKind === 'initial_promise'
+          ? 'promise_extension'
+          : effectiveOutcome === 'completed' && !promisedDate && ['initial_promise', 'followup_call'].includes(entryKind)
+            ? 'followup_completed'
+            : entryKind
 
       await new Promise((r) => setTimeout(r, 5))
 
@@ -224,9 +241,16 @@ function createFollowupSimulator() {
             ? 'ORDER_PAYMENT_FOLLOWUP_COMPLETED'
             : isExtension
               ? 'ORDER_PAYMENT_PROMISE_EXTENDED'
-              : 'ORDER_PAYMENT_FOLLOWUP_LOGGED',
+              : ['next_followup_scheduled', 'reason_recorded'].includes(effectiveOutcome)
+                ? 'ORDER_PAYMENT_FOLLOWUP_RESOLVED'
+                : 'ORDER_PAYMENT_FOLLOWUP_LOGGED',
         actor_id: actorId,
-        actor_role: normalizedRole
+        actor_role: normalizedRole,
+        metadata: {
+          followup_id: entry.id,
+          entry_kind: normalizedKind,
+          resolution_outcome: effectiveOutcome
+        }
       })
       auditLogs.push({
         entity_type: 'orders',
@@ -930,4 +954,264 @@ test('Suite 8: HR Role Fulfillment Preservation Without Raw Payment Ledger Acces
   assert.equal(summary.latest_promise_paid_amount, 10000)
   assert.equal(summary.is_followup_due_today, false, 'HR must NOT see stale Follow-up Today alert after installment paid')
   assert.equal(summary.is_promise_overdue, false)
+})
+
+test('Suite 9: Production Audit Fixes Verification (Migrations 1 & 2 SQL Invariants)', async (t) => {
+  await t.test('9.1: Both migrations preserve all active & legacy order_activities types including ORDER_ENGINEER_UNASSIGNED and ATTACHMENT_UPLOADED', () => {
+    const requiredBaseTypes = [
+      'ORDER_CREATED',
+      'ORDER_PROCESSING_STARTED',
+      'ORDER_COMPLETION_SUBMITTED',
+      'ORDER_COMPLETION_APPROVED',
+      'ORDER_CANCELLED',
+      'ORDER_PAYMENT_RECORDED',
+      'PAYMENT_RECORDED',
+      'ORDER_ATTACHMENT_ADDED',
+      'ATTACHMENT_UPLOADED',
+      'ATTACHMENT_SHARE_REQUESTED',
+      'ATTACHMENT_SHARE_REJECTED',
+      'ATTACHMENT_MARKED_CUSTOMER_SHAREABLE',
+      'ATTACHMENT_MARKED_INTERNAL',
+      'ATTACHMENT_SHARE_CREATED',
+      'ATTACHMENT_SHARE_REVOKED',
+      'ORDER_EDITED',
+      'ORDER_ENGINEER_ASSIGNED',
+      'ORDER_ENGINEER_REASSIGNED',
+      'ORDER_ENGINEER_UNASSIGNED',
+      'ORDER_REMOVED',
+      'ORDER_RESTORED',
+      'ORDER_DELETION_REQUESTED',
+      'ORDER_DELETION_REVIEWED',
+      'ORDER_AUDIT_RECONCILIATION',
+      'SUPERADMIN_ORDER_CORRECTION',
+      'ORDER_UPDATED',
+      'ORDER_PAYMENT_FOLLOWUP_LOGGED',
+      'ORDER_PAYMENT_PROMISE_EXTENDED'
+    ]
+    for (const type of requiredBaseTypes) {
+      assert.match(migrationSql, new RegExp(`'${type}'::text`), `Migration 1 must keep ${type}`)
+      assert.match(resolutionMigrationSql, new RegExp(`'${type}'::text`), `Migration 2 must keep ${type}`)
+    }
+    assert.match(resolutionMigrationSql, /'ORDER_PAYMENT_FOLLOWUP_RESOLVED'::text/)
+    assert.match(resolutionMigrationSql, /'ORDER_PAYMENT_FOLLOWUP_COMPLETED'::text/)
+  })
+
+  await t.test('9.2: Migration 1 includes strict v2 downgrade guard preventing 7-arg overload ambiguity and RPC downgrades', () => {
+    assert.match(migrationSql, /DO \$mig1_guard\$/)
+    assert.match(migrationSql, /column_name = 'resolution_outcome'/)
+    assert.match(migrationSql, /p\.proname IN \('get_orders_followup_badge_status', 'compute_order_followup_state'\)/)
+    assert.match(
+      migrationSql,
+      /to_regprocedure\('public\.record_order_payment_followup\(uuid,text,numeric,date,date,text,text,text\)'\)/
+    )
+    assert.match(
+      migrationSql,
+      /IF v_has_v2 THEN[\s\S]*DROP FUNCTION IF EXISTS public\.record_order_payment_followup\(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT\);[\s\S]*RETURN;[\s\S]*END IF;/
+    )
+    assert.match(migrationSql, /EXECUTE \$mig1_ddl\$[\s\S]*\$mig1_ddl\$;[\s\S]*END \$mig1_guard\$;/)
+    // Verify balanced custom dollar delimiters
+    assert.equal((migrationSql.match(/\$mig1_guard\$/g) || []).length, 2)
+    assert.equal((migrationSql.match(/\$mig1_ddl\$/g) || []).length, 6)
+  })
+
+  await t.test('9.3: Migration 2 emits last_resolution_outcome + latest_resolution_outcome + has_post_payment_unresolved, guards NULL dates, preserves entry_kind, and reloads PostgREST', () => {
+    assert.match(resolutionMigrationSql, /'last_resolution_outcome',\s*v_lf\.resolution_outcome/)
+    assert.match(resolutionMigrationSql, /'latest_resolution_outcome',\s*v_lf\.resolution_outcome/)
+    assert.match(resolutionMigrationSql, /'has_post_payment_unresolved',\s*v_has_post_payment_unresolved/)
+    assert.match(resolutionMigrationSql, /chk_order_payment_followups_schedule_requires_date/)
+    assert.match(resolutionMigrationSql, /v_lf\.next_followup_date IS NULL OR v_lf\.next_followup_date <= p_ist_today/)
+    assert.match(
+      resolutionMigrationSql,
+      /ELSIF v_clean_outcome = 'completed'[\s\S]*v_clean_kind IN \('initial_promise', 'followup_call'\)/
+    )
+    assert.match(resolutionMigrationSql, /NOTIFY pgrst,\s*'reload schema';/)
+  })
+})
+
+test('Suite 10: Server/Client JSON Contract, Zero-Payment-Ledger Post-Payment, and Entry Kind Preservation', async (t) => {
+  await t.test('10.1: Orders list serverSummary honors server-determined states (future schedule, reason_recorded, completed, post-payment dispute, and HR)', () => {
+    const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
+
+    // Case A: Unpaid overdue promise resolved with future follow-up (next_followup_scheduled)
+    const futureResolvedOrder = {
+      id: 'ord-c-future',
+      status: 'completed',
+      total_amount: 15000,
+      paid_amount: 5000,
+      is_in_bin: false,
+      is_removed: false,
+      payment_followup_summary: {
+        ist_today: '2026-12-04',
+        outstanding_balance: 10000,
+        followup_count: 2,
+        latest_promised_amount: 10000,
+        latest_promised_date: '2026-12-02',
+        is_latest_promise_fulfilled: false,
+        next_followup_date: '2026-12-09',
+        last_resolution_outcome: 'next_followup_scheduled',
+        latest_resolution_outcome: 'next_followup_scheduled',
+        has_post_payment_unresolved: false,
+        is_followup_unresolved: false,
+        is_followup_due_today: false,
+        is_promise_overdue: false
+      }
+    }
+    const sFuture = computePaymentFollowupSummary(futureResolvedOrder, null, nowDec4)
+    assert.equal(sFuture.is_promise_overdue, false)
+    assert.equal(sFuture.is_followup_unresolved, false)
+    assert.equal(sFuture.last_resolution_outcome, 'next_followup_scheduled')
+    assert.equal(getFollowupListPillInfo(sFuture, nowDec4).variant, 'upcoming')
+
+    // Case B: Unpaid promise resolved with reason_recorded
+    const reasonOrder = {
+      ...futureResolvedOrder,
+      id: 'ord-c-reason',
+      payment_followup_summary: {
+        ...futureResolvedOrder.payment_followup_summary,
+        next_followup_date: null,
+        last_resolution_outcome: 'reason_recorded',
+        latest_resolution_outcome: 'reason_recorded'
+      }
+    }
+    const sReason = computePaymentFollowupSummary(reasonOrder, null, nowDec4)
+    assert.equal(sReason.is_promise_overdue, false)
+    assert.equal(sReason.is_followup_unresolved, false)
+    assert.equal(sReason.last_resolution_outcome, 'reason_recorded')
+
+    // Case C: Completed follow-up on unpaid order
+    const completedOrder = {
+      ...futureResolvedOrder,
+      id: 'ord-c-comp',
+      payment_followup_summary: {
+        ...futureResolvedOrder.payment_followup_summary,
+        next_followup_date: null,
+        last_entry_kind: 'followup_completed',
+        last_resolution_outcome: 'completed',
+        latest_resolution_outcome: 'completed'
+      }
+    }
+    const sCompleted = computePaymentFollowupSummary(completedOrder, null, nowDec4)
+    assert.equal(sCompleted.is_followup_unresolved, false)
+    assert.equal(sCompleted.is_promise_overdue, false)
+    assert.match(getFollowupListPillInfo(sCompleted, nowDec4).text, /Follow-up Completed/)
+
+    // Case D: Paid order with pending post-payment dispute_or_hold (serverSummary & HR Order Details with payments=[])
+    const postPayOrder = {
+      id: 'ord-c-paid-dispute',
+      status: 'completed',
+      total_amount: 15000,
+      paid_amount: 15000,
+      is_in_bin: false,
+      is_removed: false,
+      order_payments: [],
+      payment_followup_summary: {
+        ist_today: '2026-12-04',
+        outstanding_balance: 0,
+        followup_count: 1,
+        next_followup_date: null,
+        last_followup_at: '2026-12-04T05:00:00.000Z',
+        last_entry_kind: 'dispute_or_hold',
+        last_resolution_outcome: 'pending',
+        latest_resolution_outcome: 'pending',
+        has_post_payment_unresolved: true,
+        is_followup_unresolved: true,
+        is_followup_due_today: true,
+        is_promise_overdue: false
+      }
+    }
+    const sPostList = computePaymentFollowupSummary(postPayOrder, null, nowDec4)
+    assert.equal(sPostList.has_post_payment_unresolved, true)
+    assert.equal(sPostList.is_followup_unresolved, true)
+    assert.equal(computeFollowupAggregateBadge([postPayOrder], nowDec4).has_unresolved_followups, true)
+
+    // Case E: HR viewing Case D Order Details with payments=[]
+    const sPostHrDetails = computePaymentFollowupSummary(
+      postPayOrder,
+      [
+        {
+          id: 'fu-post-1',
+          sequence_no: 1,
+          entry_kind: 'dispute_or_hold',
+          resolution_outcome: 'pending',
+          created_at: '2026-12-04T05:00:00.000Z'
+        }
+      ],
+      nowDec4,
+      []
+    )
+    assert.equal(sPostHrDetails.has_post_payment_unresolved, true)
+    assert.equal(sPostHrDetails.is_followup_unresolved, true)
+    assert.equal(sPostHrDetails.is_followup_due_today, true)
+  })
+
+  await t.test('10.2: Settled zero-payment-ledger order supports multi-step post-payment dispute & preserves dispute_or_hold entry_kind on completion', async () => {
+    const sim = createFollowupSimulator()
+    const nowDec4 = new Date('2026-12-04T09:00:00.000Z')
+
+    // Ordinary settled order with 0 payment-ledger rows and old call stays resolved
+    sim.seedOrder({ id: 'ord-zero-normal', status: 'completed', total_amount: 5000, paid_amount: 0, is_in_bin: false, is_removed: false })
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-admin',
+      actorRole: 'admin',
+      orderId: 'ord-zero-normal',
+      entryKind: 'initial_promise',
+      promisedAmount: 5000,
+      promisedDate: '2026-12-03',
+      callNotes: 'Promise before ledger adjustment',
+      createdAt: '2026-12-01T08:00:00.000Z'
+    })
+    // Set paid_amount = total_amount without order_payments row
+    sim.orders.get('ord-zero-normal').paid_amount = 5000
+    const [zeroNormalOrder] = sim
+      .getAdminOrders({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
+      .filter((o) => o.id === 'ord-zero-normal')
+    assert.equal(zeroNormalOrder.payment_followup_summary.is_followup_unresolved, false, 'Ordinary settled order with 0 payment rows must NOT be marked unresolved')
+
+    // Zero-payment-ledger settled order with explicit dispute_or_hold
+    sim.seedOrder({ id: 'ord-zero-dispute', status: 'completed', total_amount: 0, paid_amount: 0, is_in_bin: false, is_removed: false })
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-zero-dispute',
+      entryKind: 'dispute_or_hold',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
+      callNotes: 'Invoice tax correction hold on zero-balance warranty replacement order',
+      createdAt: '2026-12-04T05:00:00.000Z'
+    })
+
+    // Step 2: Schedule future date on post-payment thread with reason_recorded -> clears until scheduled date
+    await sim.recordOrderPaymentFollowup({
+      actorId: 'u-account',
+      actorRole: 'account',
+      orderId: 'ord-zero-dispute',
+      entryKind: 'followup_call',
+      nextFollowupDate: '2026-12-10',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.REASON_RECORDED,
+      customerResponse: 'Awaiting GST portal credit confirmation on Dec 10',
+      callNotes: 'Scheduled Dec 10 check for GST portal sync',
+      createdAt: '2026-12-04T06:00:00.000Z'
+    })
+    assert.equal(sim.getOrdersFollowupBadgeStatus({ actorId: 'u-account', actorRole: 'account', referenceNow: nowDec4 }).has_unresolved_followups, false)
+
+    // On Dec 10 IST, post-payment reason_recorded due date activates red dot
+    const nowDec10 = new Date('2026-12-10T06:00:00.000Z')
+    assert.equal(sim.getOrdersFollowupBadgeStatus({ actorId: 'u-account', actorRole: 'account', referenceNow: nowDec10 }).has_unresolved_followups, true)
+
+    // Complete directly on dispute_or_hold -> retains entry_kind = 'dispute_or_hold' AND resolution_outcome = 'completed'
+    const completedDispute = await sim.recordOrderPaymentFollowup({
+      actorId: 'u-superadmin',
+      actorRole: 'superadmin',
+      orderId: 'ord-zero-dispute',
+      entryKind: 'dispute_or_hold',
+      resolutionOutcome: FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED,
+      callNotes: 'GST invoice hold cleared and verified complete',
+      createdAt: '2026-12-10T07:00:00.000Z'
+    })
+    assert.equal(completedDispute.entry_kind, 'dispute_or_hold')
+    assert.equal(completedDispute.resolution_outcome, 'completed')
+    const act = sim.activities[sim.activities.length - 1]
+    assert.equal(act.activity_type, 'ORDER_PAYMENT_FOLLOWUP_COMPLETED')
+    assert.equal(act.metadata.entry_kind, 'dispute_or_hold')
+    assert.equal(act.metadata.resolution_outcome, 'completed')
+  })
 })

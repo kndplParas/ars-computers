@@ -120,12 +120,43 @@ ALTER TABLE public.order_payment_followups ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.order_payment_followups FROM PUBLIC, anon, authenticated;
 
 -- ----------------------------------------------------------------------------
--- 3. EXTEND order_activities ACTIVITY TYPE CHECK CONSTRAINT
+-- 3–6. VERSION-GUARDED CONSTRAINT & RPC INSTALLATION (Never downgrades v2)
 -- ----------------------------------------------------------------------------
--- Preserves all 23 existing activity types from migration 20261103000023
--- and adds ORDER_PAYMENT_FOLLOWUP_LOGGED and ORDER_PAYMENT_PROMISE_EXTENDED.
-DO $$
+-- If 20261204000002_order_payment_followup_resolution.sql is already applied
+-- (e.g. if Migration 1 is re-run later), this guard strictly prevents:
+--   * stripping v2 activity types from order_activities_activity_type_check,
+--   * reintroducing the dropped 7-arg record_order_payment_followup overload,
+--   * downgrading get_order_payment_followups() or get_admin_orders() back to v1.
+DO $mig1_guard$
+DECLARE
+  v_has_v2 BOOLEAN := false;
 BEGIN
+  SELECT (
+    EXISTS (
+      SELECT 1
+      FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name = 'order_payment_followups'
+        AND column_name = 'resolution_outcome'
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM pg_catalog.pg_proc p
+      JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'public'
+        AND p.proname IN ('get_orders_followup_badge_status', 'compute_order_followup_state')
+    )
+    OR to_regprocedure('public.record_order_payment_followup(uuid,text,numeric,date,date,text,text,text)') IS NOT NULL
+  ) INTO v_has_v2;
+
+  IF v_has_v2 THEN
+    DROP FUNCTION IF EXISTS public.record_order_payment_followup(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT);
+    RAISE NOTICE '20261204000002 already applied; skipping Migration 1 constraint/RPC statements to prevent downgrade.';
+    RETURN;
+  END IF;
+
+  -- Preserves all existing/legacy activity types across all migrations and adds
+  -- ORDER_PAYMENT_FOLLOWUP_LOGGED and ORDER_PAYMENT_PROMISE_EXTENDED.
   ALTER TABLE public.order_activities DROP CONSTRAINT IF EXISTS order_activities_activity_type_check;
   ALTER TABLE public.order_activities ADD CONSTRAINT order_activities_activity_type_check
     CHECK (activity_type = ANY (ARRAY[
@@ -135,7 +166,9 @@ BEGIN
       'ORDER_COMPLETION_APPROVED'::text,
       'ORDER_CANCELLED'::text,
       'ORDER_PAYMENT_RECORDED'::text,
+      'PAYMENT_RECORDED'::text,
       'ORDER_ATTACHMENT_ADDED'::text,
+      'ATTACHMENT_UPLOADED'::text,
       'ATTACHMENT_SHARE_REQUESTED'::text,
       'ATTACHMENT_SHARE_REJECTED'::text,
       'ATTACHMENT_MARKED_CUSTOMER_SHAREABLE'::text,
@@ -145,6 +178,7 @@ BEGIN
       'ORDER_EDITED'::text,
       'ORDER_ENGINEER_ASSIGNED'::text,
       'ORDER_ENGINEER_REASSIGNED'::text,
+      'ORDER_ENGINEER_UNASSIGNED'::text,
       'ORDER_REMOVED'::text,
       'ORDER_RESTORED'::text,
       'ORDER_DELETION_REQUESTED'::text,
@@ -155,13 +189,13 @@ BEGIN
       'ORDER_PAYMENT_FOLLOWUP_LOGGED'::text,
       'ORDER_PAYMENT_PROMISE_EXTENDED'::text
     ]));
-END $$;
 
 -- ----------------------------------------------------------------------------
 -- 4. SECURE RPC: public.record_order_payment_followup
 -- ----------------------------------------------------------------------------
 -- Strictly restricted to ('superadmin', 'admin', 'hr', 'account').
 -- Technical, engineer, and inventory_staff are denied access.
+  EXECUTE $mig1_ddl$
 CREATE OR REPLACE FUNCTION public.record_order_payment_followup(
   p_order_id UUID,
   p_entry_kind TEXT DEFAULT 'followup_call',
@@ -495,9 +529,10 @@ BEGIN
   );
 END;
 $$;
+$mig1_ddl$;
 
-REVOKE ALL ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT) TO authenticated;
+  REVOKE ALL ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT) FROM PUBLIC, anon;
+  GRANT EXECUTE ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMERIC, DATE, DATE, TEXT, TEXT) TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 5. SECURE RPC: public.get_order_payment_followups
@@ -507,6 +542,7 @@ GRANT EXECUTE ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMER
 -- inventory_staff are denied all access.
 -- Computes per-promise installment fulfillment from order_payments within each
 -- promise's active time window without ever altering immutable history rows.
+  EXECUTE $mig1_ddl$
 CREATE OR REPLACE FUNCTION public.get_order_payment_followups(p_order_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -659,9 +695,10 @@ BEGIN
   RETURN v_followups;
 END;
 $$;
+$mig1_ddl$;
 
-REVOKE ALL ON FUNCTION public.get_order_payment_followups(UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_order_payment_followups(UUID) TO authenticated;
+  REVOKE ALL ON FUNCTION public.get_order_payment_followups(UUID) FROM PUBLIC, anon;
+  GRANT EXECUTE ON FUNCTION public.get_order_payment_followups(UUID) TO authenticated;
 
 -- ----------------------------------------------------------------------------
 -- 6. UPDATE RPC: public.get_admin_orders (Add Role-Protected Follow-up Summary)
@@ -671,6 +708,7 @@ GRANT EXECUTE ON FUNCTION public.get_order_payment_followups(UUID) TO authentica
 -- Projects payment_followup_summary (Asia/Kolkata calendar math + installment
 -- fulfillment against order_payments) strictly for ('superadmin', 'admin', 'hr',
 -- 'account'); strictly NULL for ('technical', 'engineer', 'inventory_staff').
+  EXECUTE $mig1_ddl$
 CREATE OR REPLACE FUNCTION public.get_admin_orders(
   p_status text DEFAULT NULL::text,
   p_limit integer DEFAULT NULL::integer,
@@ -991,8 +1029,10 @@ BEGIN
   );
 END;
 $$;
+$mig1_ddl$;
 
-REVOKE ALL ON FUNCTION public.get_admin_orders(text, integer, integer) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_admin_orders(text, integer, integer) TO authenticated;
+  REVOKE ALL ON FUNCTION public.get_admin_orders(text, integer, integer) FROM PUBLIC, anon;
+  GRANT EXECUTE ON FUNCTION public.get_admin_orders(text, integer, integer) TO authenticated;
+END $mig1_guard$;
 
 COMMIT;
