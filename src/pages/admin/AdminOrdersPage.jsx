@@ -2271,7 +2271,7 @@ export default function AdminOrdersPage() {
                       )}
                     </div>
 
-                    {/* Right: WhatsApp actions, Notepad, and Payment Recording */}
+                    {/* Right: WhatsApp actions and Payment Recording */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       {/* WhatsApp Copy (Prominent One-Click Copy) */}
                       <button
@@ -2323,43 +2323,6 @@ export default function AdminOrdersPage() {
                       >
                         <span>💬</span>
                         <span>WhatsApp Customer</span>
-                      </button>
-
-                      {/* Order-Level Append-Only Notepad — compact, immediately next to the WhatsApp action */}
-                      <button
-                        type="button"
-                        id="order-details-notepad-btn"
-                        className="btn-outline btn-sm order-notepad-action-btn"
-                        onClick={() => handleOpenOrderNotepad(displayOrder)}
-                        title="Open permanent, date-wise, append-only notes for this order (separate from payment follow-ups)"
-                        style={{
-                          padding: '6px 12px',
-                          fontWeight: 600,
-                          color: '#7c3aed',
-                          borderColor: '#c4b5fd',
-                          background: '#f5f3ff',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          fontSize: '0.84rem'
-                        }}
-                      >
-                        <span aria-hidden="true">📝</span>
-                        <span>Notepad</span>
-                        {Array.isArray(displayOrder.order_notepad_entries) && displayOrder.order_notepad_entries.length > 0 && (
-                          <span
-                            style={{
-                              fontSize: '10.5px',
-                              fontWeight: 700,
-                              background: '#ede9fe',
-                              color: '#6d28d9',
-                              borderRadius: '999px',
-                              padding: '1px 7px'
-                            }}
-                          >
-                            {displayOrder.order_notepad_entries.length}
-                          </span>
-                        )}
                       </button>
 
                       {/* Update / Record Payment Action */}
@@ -3528,6 +3491,56 @@ export default function AdminOrdersPage() {
                             <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
                             <polyline points="22,6 12,13 2,6"></polyline>
                           </svg>
+                        </button>
+
+                        {/* 4. Circular Order Notepad Button — immediately before Submit Completion */}
+                        <button
+                          type="button"
+                          id="order-details-notepad-btn"
+                          onClick={() => handleOpenOrderNotepad(displayOrder)}
+                          title="Open permanent, date-wise, append-only notes for this order (separate from payment follow-ups)"
+                          aria-label="Open Order Notepad"
+                          style={{
+                            width: '44px',
+                            height: '44px',
+                            minWidth: '44px',
+                            minHeight: '44px',
+                            borderRadius: '50%',
+                            border: 'none',
+                            background: '#7c3aed',
+                            color: '#ffffff',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            boxShadow: '0 2px 4px rgba(124, 58, 237, 0.3)',
+                            padding: 0,
+                            position: 'relative',
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <span aria-hidden="true" style={{ fontSize: '18px', lineHeight: 1 }}>📝</span>
+                          {Array.isArray(displayOrder.order_notepad_entries) && displayOrder.order_notepad_entries.length > 0 && (
+                            <span
+                              style={{
+                                position: 'absolute',
+                                top: '-4px',
+                                right: '-4px',
+                                minWidth: '16px',
+                                height: '16px',
+                                padding: '0 3px',
+                                borderRadius: '999px',
+                                background: '#ede9fe',
+                                color: '#6d28d9',
+                                fontSize: '10px',
+                                fontWeight: 700,
+                                lineHeight: '16px',
+                                textAlign: 'center'
+                              }}
+                            >
+                              {displayOrder.order_notepad_entries.length}
+                            </span>
+                          )}
                         </button>
                       </div>
                     )}
