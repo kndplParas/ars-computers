@@ -584,7 +584,9 @@ test('Suite 5: Frontend UI & Provider Clarity Rules (No Toggle, Open-Order Sched
     )
   })
 
-  await t.test('5.2: AdminOrdersPage provides Schedule Follow-up / Log Promise without ON/OFF toggles', () => {
+  await t.test('5.2: AdminOrdersPage provides Follow-up / Due column, Schedule CTA without ON/OFF toggles', () => {
+    assert.match(ordersPageSrc, /Follow-up \/ Due/)
+    assert.match(ordersPageSrc, /Not Scheduled/)
     assert.match(ordersPageSrc, /Schedule Follow-up \/ Log Promise/)
     assert.match(ordersPageSrc, /Schedule Follow-up \/ Extend Promise/)
     assert.match(ordersPageSrc, /getFollowupListPillInfo/)

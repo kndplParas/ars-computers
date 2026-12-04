@@ -1332,33 +1332,50 @@ export default function AdminOrdersPage() {
         </div>
 
         {/* Orders Table Container */}
-        <div className="admin-table-container orders-table-wrap" style={{ background: '#fff', border: '1px solid #e2e8f0', borderRadius: '8px', overflowX: 'auto', WebkitOverflowScrolling: 'touch', width: '100%', maxWidth: '100%' }}>
+        <div
+          className="admin-table-container orders-table-wrap"
+          style={{
+            background: '#fff',
+            border: '1px solid #e2e8f0',
+            borderRadius: '10px',
+            boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)',
+            overflowX: 'auto',
+            WebkitOverflowScrolling: 'touch',
+            width: '100%',
+            maxWidth: '100%'
+          }}
+        >
           {/* Desktop Table View */}
           <div className="admin-orders-table-desktop" style={{ width: '100%' }}>
-            <table className="admin-data-table" style={{ width: '100%', minWidth: '1100px', borderCollapse: 'collapse', fontSize: '13px' }}>
-              <thead style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left' }}>
+            <table className="admin-data-table" style={{ width: '100%', minWidth: canViewFollowups ? '1220px' : '1100px', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', textAlign: 'left', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '0.04em', color: '#64748b' }}>
                 <tr>
-                  <th style={{ padding: '12px 14px', minWidth: '150px' }}>Order Reference</th>
-                  <th style={{ padding: '12px 14px', minWidth: '110px' }}>Date</th>
-                  <th style={{ padding: '12px 14px', minWidth: '150px' }}>Customer</th>
-                  <th style={{ padding: '12px 14px', minWidth: '140px' }}>Contact</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'right', minWidth: '110px' }}>Total (₹)</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'right', minWidth: '110px' }}>Received (₹)</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '100px' }}>Payment</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '110px' }}>Status</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '130px', position: 'sticky', right: 0, background: '#f8fafc', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)', zIndex: 2 }}>Action</th>
+                  <th style={{ padding: '12px 14px', minWidth: '150px', fontWeight: 700 }}>Order</th>
+                  <th style={{ padding: '12px 14px', minWidth: '110px', fontWeight: 700 }}>Order Date</th>
+                  <th style={{ padding: '12px 14px', minWidth: '150px', fontWeight: 700 }}>Customer</th>
+                  <th style={{ padding: '12px 14px', minWidth: '140px', fontWeight: 700 }}>Contact</th>
+                  <th style={{ padding: '12px 14px', textAlign: 'right', minWidth: '105px', fontWeight: 700 }}>Total (₹)</th>
+                  <th style={{ padding: '12px 14px', textAlign: 'right', minWidth: '105px', fontWeight: 700 }}>Received (₹)</th>
+                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '95px', fontWeight: 700 }}>Payment</th>
+                  {canViewFollowups && (
+                    <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '185px', fontWeight: 700 }}>
+                      Follow-up / Due
+                    </th>
+                  )}
+                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '110px', fontWeight: 700 }}>Status</th>
+                  <th style={{ padding: '12px 14px', textAlign: 'center', minWidth: '130px', fontWeight: 700, position: 'sticky', right: 0, background: '#f8fafc', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)', zIndex: 2 }}>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {isLoadingOrders ? (
                   <tr>
-                    <td colSpan="9" style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
+                    <td colSpan={canViewFollowups ? 10 : 9} style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
                       Loading sales orders from database...
                     </td>
                   </tr>
                 ) : filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan="9" style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
+                    <td colSpan={canViewFollowups ? 10 : 9} style={{ textAlign: 'center', padding: '40px', color: '#64748b' }}>
                       No sales orders found in this view.
                     </td>
                   </tr>
@@ -1425,11 +1442,11 @@ export default function AdminOrdersPage() {
                         <td style={{ padding: '12px 14px', textAlign: 'right', color: '#15803d' }}>
                           ₹{Number(o.paid_amount).toFixed(2)}
                         </td>
-                        <td style={{ padding: '12px 14px', textAlign: 'center' }}>
+                        <td style={{ padding: '13px 14px', textAlign: 'center' }}>
                           <span
                             style={{
                               display: 'inline-block',
-                              padding: '2px 8px',
+                              padding: '3px 9px',
                               borderRadius: '999px',
                               fontSize: '11px',
                               fontWeight: 600,
@@ -1439,46 +1456,73 @@ export default function AdminOrdersPage() {
                           >
                             {o.payment_status === 'paid' ? 'RECEIVED' : (o.payment_status || 'pending').toUpperCase()}
                           </span>
-                          {followupPill && (
-                            <div>
+                        </td>
+                        {canViewFollowups && (
+                          <td style={{ padding: '13px 14px', textAlign: 'center' }}>
+                            {followupPill ? (
+                              <div style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
+                                <span
+                                  className={
+                                    followupPill.variant === 'overdue'
+                                      ? 'order-promise-overdue-badge'
+                                      : `order-followup-pill-${followupPill.variant}`
+                                  }
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    fontSize: '11.5px',
+                                    background: followupPill.bg,
+                                    color: followupPill.color,
+                                    border: followupPill.border,
+                                    padding: '4px 10px',
+                                    borderRadius: '8px',
+                                    fontWeight: 600,
+                                    whiteSpace: 'nowrap'
+                                  }}
+                                  title={followupPill.text}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    style={{
+                                      width: '6px',
+                                      height: '6px',
+                                      borderRadius: '50%',
+                                      background: followupPill.dotColor,
+                                      flexShrink: 0,
+                                      display: 'inline-block'
+                                    }}
+                                  />
+                                  <span>{followupPill.text}</span>
+                                </span>
+                                {followupSummary?.latest_promised_amount != null && (
+                                  <span style={{ fontSize: '10.5px', color: '#64748b', fontWeight: 500 }}>
+                                    Promised: ₹{Number(followupSummary.latest_promised_amount).toFixed(2)}
+                                  </span>
+                                )}
+                              </div>
+                            ) : followupSummary?.is_eligible ? (
                               <span
-                                className={
-                                  followupPill.variant === 'overdue'
-                                    ? 'order-promise-overdue-badge'
-                                    : `order-followup-pill-${followupPill.variant}`
-                                }
                                 style={{
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: '5px',
-                                  marginTop: '4px',
-                                  fontSize: '10.5px',
-                                  background: followupPill.bg,
-                                  color: followupPill.color,
-                                  border: followupPill.border,
-                                  padding: '2px 8px',
-                                  borderRadius: '999px',
-                                  fontWeight: 700,
+                                  display: 'inline-block',
+                                  fontSize: '11px',
+                                  color: '#64748b',
+                                  background: '#f8fafc',
+                                  border: '1px solid #e2e8f0',
+                                  padding: '3px 9px',
+                                  borderRadius: '8px',
+                                  fontWeight: 500,
                                   whiteSpace: 'nowrap'
                                 }}
-                                title={followupPill.text}
+                                title="Open Order Details to schedule a payment follow-up"
                               >
-                                <span
-                                  aria-hidden="true"
-                                  style={{
-                                    width: '6px',
-                                    height: '6px',
-                                    borderRadius: '50%',
-                                    background: followupPill.dotColor,
-                                    flexShrink: 0,
-                                    display: 'inline-block'
-                                  }}
-                                />
-                                <span>{followupPill.text}</span>
+                                Not Scheduled
                               </span>
-                            </div>
-                          )}
-                        </td>
+                            ) : (
+                              <span style={{ color: '#94a3b8', fontSize: '12px' }}>—</span>
+                            )}
+                          </td>
+                        )}
                         <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                           <span
                             style={{
@@ -1654,40 +1698,56 @@ export default function AdminOrdersPage() {
                       </span>
                     </div>
 
-                    {canViewFollowups && followupPill && (
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
-                        <span
-                          className={
-                            followupPill.variant === 'overdue'
-                              ? 'order-promise-overdue-badge'
-                              : `order-followup-pill-${followupPill.variant}`
-                          }
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            fontSize: '11px',
-                            background: followupPill.bg,
-                            color: followupPill.color,
-                            border: followupPill.border,
-                            padding: '2px 9px',
-                            borderRadius: '999px',
-                            fontWeight: 700
-                          }}
-                        >
+                    {canViewFollowups && (followupPill || followupSummary?.is_eligible) && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        {followupPill ? (
                           <span
-                            aria-hidden="true"
+                            className={
+                              followupPill.variant === 'overdue'
+                                ? 'order-promise-overdue-badge'
+                                : `order-followup-pill-${followupPill.variant}`
+                            }
                             style={{
-                              width: '6px',
-                              height: '6px',
-                              borderRadius: '50%',
-                              background: followupPill.dotColor,
-                              flexShrink: 0,
-                              display: 'inline-block'
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              fontSize: '11.5px',
+                              background: followupPill.bg,
+                              color: followupPill.color,
+                              border: followupPill.border,
+                              padding: '4px 10px',
+                              borderRadius: '8px',
+                              fontWeight: 600
                             }}
-                          />
-                          <span>{followupPill.text}</span>
-                        </span>
+                          >
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                width: '6px',
+                                height: '6px',
+                                borderRadius: '50%',
+                                background: followupPill.dotColor,
+                                flexShrink: 0,
+                                display: 'inline-block'
+                              }}
+                            />
+                            <span>{followupPill.text}</span>
+                          </span>
+                        ) : (
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              color: '#64748b',
+                              background: '#f8fafc',
+                              border: '1px solid #e2e8f0',
+                              padding: '3px 9px',
+                              borderRadius: '8px',
+                              fontWeight: 500
+                            }}
+                          >
+                            Follow-up: Not Scheduled
+                          </span>
+                        )}
                       </div>
                     )}
 
