@@ -11,6 +11,12 @@ import { INITIAL_DEMO_STAFF } from '../data/mockStaff'
 import { INITIAL_DEMO_SERVICE_REQUESTS } from '../data/mockServiceRequests'
 import { normalizeAadhaar, validateAadhaar } from '../utils/aadhaarFormatter'
 import { classifyEnquiry, computeStaffWorkload, OPERATIONAL_WORKLOAD_ROLES } from '../utils/enquiryClassification'
+import {
+  canAccessPaymentFollowups,
+  computePaymentFollowupSummary,
+  calculateOutstandingBalance,
+  getIstDateString
+} from '../utils/paymentFollowupHelper'
 
 const ALL_STAFF_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']
 const OPERATIONAL_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']
@@ -3621,13 +3627,125 @@ export function AdminDataProvider({ children }) {
     [isLiveDatabase, adminUser, loadAdminOrders]
   )
 
-  // 7. Load Specific Order Details (Payments, Attachments & Shares on demand)
+  // 6b. Record Payment Follow-up or Promise Extension (Append-Only Collection History)
+  const recordOrderPaymentFollowup = useCallback(
+    async ({
+      orderId,
+      entryKind = 'followup_call',
+      promisedAmount = null,
+      promisedDate = null,
+      nextFollowupDate = null,
+      customerResponse = null,
+      callNotes = ''
+    }) => {
+      if (!canAccessPaymentFollowups(adminUser?.role)) {
+        throw new Error('Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.')
+      }
+
+      const cleanNotes = String(callNotes || '').trim()
+      if (cleanNotes.length < 3) {
+        throw new Error('Call notes must be at least 3 characters.')
+      }
+
+      const cleanPromisedDate = getIstDateString(promisedDate)
+      const cleanNextFollowupDate = getIstDateString(nextFollowupDate)
+      const hasPromisedAmount = promisedAmount !== null && promisedAmount !== undefined && String(promisedAmount).trim() !== ''
+      const numericPromisedAmount = hasPromisedAmount ? Number(promisedAmount) : null
+
+      if (hasPromisedAmount) {
+        if (Number.isNaN(numericPromisedAmount) || numericPromisedAmount <= 0) {
+          throw new Error('Promised amount must be greater than zero.')
+        }
+        if (!cleanPromisedDate) {
+          throw new Error('Promised payment date is required when specifying a promised amount.')
+        }
+      }
+
+      if (['initial_promise', 'promise_extension'].includes(entryKind) && !cleanPromisedDate) {
+        throw new Error('Promised payment date is required for a promise or extension.')
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('record_order_payment_followup', {
+          p_order_id: orderId,
+          p_entry_kind: entryKind,
+          p_promised_amount: numericPromisedAmount,
+          p_promised_date: cleanPromisedDate || null,
+          p_next_followup_date: cleanNextFollowupDate || null,
+          p_customer_response: customerResponse ? String(customerResponse).trim() : null,
+          p_call_notes: cleanNotes
+        })
+
+        if (error) throw error
+        await loadAdminOrders()
+        return data?.followup || data
+      }
+
+      // Demo Mode (Never mutates paid_amount or payment_status)
+      let createdEntry = null
+      setDemoOrders((prev) =>
+        prev.map((o) => {
+          if (o.id !== orderId) return o
+          if (o.status === 'cancelled' || o.is_in_bin || o.is_removed) {
+            throw new Error('Cannot record payment follow-up for a cancelled, binned, or removed order.')
+          }
+          const remaining = calculateOutstandingBalance(o)
+          if (remaining <= 0) {
+            throw new Error('Order has no remaining unpaid balance.')
+          }
+          if (numericPromisedAmount !== null && numericPromisedAmount > remaining) {
+            throw new Error(`Promised amount (₹${numericPromisedAmount}) cannot exceed remaining balance (₹${remaining}).`)
+          }
+
+          const existing = Array.isArray(o.order_payment_followups) ? o.order_payment_followups : []
+          const promises = existing.filter((f) => Boolean(getIstDateString(f.promised_date)))
+          const prevPromise = promises.length > 0 ? promises[promises.length - 1] : null
+          const isExtension = Boolean(cleanPromisedDate && (prevPromise || entryKind === 'promise_extension'))
+          const resolvedKind = isExtension && entryKind === 'initial_promise' ? 'promise_extension' : entryKind
+
+          createdEntry = {
+            id: crypto.randomUUID(),
+            order_id: orderId,
+            sequence_no: existing.length + 1,
+            entry_kind: resolvedKind,
+            promised_amount: numericPromisedAmount,
+            promised_date: cleanPromisedDate || null,
+            next_followup_date: cleanNextFollowupDate || null,
+            previous_promised_amount: isExtension ? (prevPromise?.promised_amount ?? null) : null,
+            previous_promised_date: isExtension ? (prevPromise?.promised_date ?? null) : null,
+            is_extension: isExtension,
+            balance_at_entry: remaining,
+            customer_response: customerResponse ? String(customerResponse).trim() : null,
+            call_notes: cleanNotes,
+            created_by: adminUser?.id || 'demo-staff',
+            created_by_name: adminUser?.full_name || 'Admin',
+            created_by_role: adminUser?.role || 'admin',
+            created_by_employee_code: adminUser?.employee_code || 'EMP001',
+            created_at: new Date().toISOString()
+          }
+
+          const nextFollowups = [...existing, createdEntry]
+          return {
+            ...o,
+            order_payment_followups: nextFollowups,
+            payment_followup_summary: computePaymentFollowupSummary(o, nextFollowups)
+          }
+        })
+      )
+      return createdEntry
+    },
+    [isLiveDatabase, adminUser, loadAdminOrders]
+  )
+
+  // 7. Load Specific Order Details (Payments, Follow-ups, Attachments & Shares on demand)
   const loadOrderDetails = useCallback(
     async (orderId) => {
       if (!orderId) return null
       if (isLiveDatabase) {
         if (!supabase) return null
         let payments = []
+        let followups = []
         try {
           const { data: rpcPayments, error: rpcPayErr } = await supabase.rpc('get_admin_order_payments', {
             p_order_id: orderId
@@ -3640,6 +3758,21 @@ export function AdminDataProvider({ children }) {
           }
         } catch {
           payments = []
+        }
+
+        if (canAccessPaymentFollowups(adminUser?.role)) {
+          try {
+            const { data: rpcFollowups, error: rpcFollowErr } = await supabase.rpc('get_order_payment_followups', {
+              p_order_id: orderId
+            })
+            if (!rpcFollowErr && Array.isArray(rpcFollowups)) {
+              followups = rpcFollowups
+            } else {
+              followups = []
+            }
+          } catch {
+            followups = []
+          }
         }
 
         const [attRes, shareRes] = await Promise.all([
@@ -3661,23 +3794,30 @@ export function AdminDataProvider({ children }) {
         setLiveOrders((prev) =>
           prev.map((o) =>
             o.id === orderId
-              ? { ...o, order_payments: payments, order_attachments: attachments, order_attachment_shares: shares }
+              ? {
+                  ...o,
+                  order_payments: payments,
+                  order_payment_followups: followups,
+                  order_attachments: attachments,
+                  order_attachment_shares: shares
+                }
               : o
           )
         )
 
-        return { payments, attachments, shares }
+        return { payments, followups, attachments, shares }
       }
 
       // Demo Mode
       const order = demoOrders.find((o) => o.id === orderId)
       return {
         payments: order?.order_payments || [],
+        followups: canAccessPaymentFollowups(adminUser?.role) ? (order?.order_payment_followups || []) : [],
         attachments: order?.order_attachments || [],
         shares: order?.order_attachment_shares || []
       }
     },
-    [isLiveDatabase, demoOrders]
+    [isLiveDatabase, demoOrders, adminUser?.role]
   )
 
   // 8. Upload Supporting Order Documents (Phase 2 Extension)
@@ -4580,6 +4720,7 @@ export function AdminDataProvider({ children }) {
     reviewOrderCompletion,
     cancelSalesOrder,
     recordOrderPayment,
+    recordOrderPaymentFollowup,
     uploadOrderAttachments,
     getOrderAttachmentDownloadUrl,
     getOrderAttachmentPreviewUrl,
@@ -4605,6 +4746,7 @@ export function AdminDataProvider({ children }) {
     canWriteInventory: adminUser?.role === 'superadmin' || adminUser?.role === 'inventory_staff',
     canManageStaff: adminUser?.role === 'superadmin',
     canCreateOrders: ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role),
+    canManagePaymentFollowups: canAccessPaymentFollowups(adminUser?.role),
 
     // Global
     metrics,

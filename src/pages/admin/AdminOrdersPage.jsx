@@ -20,6 +20,15 @@ import {
 import CustomerEmailModal from '../../components/admin/CustomerEmailModal.jsx'
 import BusinessAnalyticsOverlay from '../../components/admin/BusinessAnalyticsOverlay.jsx'
 import OrderAttachmentPreviewModal from '../../components/admin/OrderAttachmentPreviewModal.jsx'
+import {
+  canAccessPaymentFollowups,
+  calculateOutstandingBalance,
+  computePaymentFollowupSummary,
+  formatIstCalendarDate,
+  getIstDateString,
+  PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS,
+  CUSTOMER_RESPONSE_PRESETS
+} from '../../utils/paymentFollowupHelper.js'
 
 const CreateOrderModal = lazy(() => import('../../components/admin/CreateOrderModal.jsx'))
 const EditOrderModal = lazy(() => import('../../components/admin/EditOrderModal.jsx'))
@@ -45,6 +54,7 @@ export default function AdminOrdersPage() {
   const isAdminEmployee = adminUser?.role === 'admin'
   const userRole = (adminUser?.role || '').toLowerCase()
   const isOrderEditor = ['superadmin', 'hr', 'account', 'accountant', 'technical'].includes(userRole)
+  const canViewPaymentFollowups = canAccessPaymentFollowups(adminUser?.role)
 
   const {
     orders = [],
@@ -58,6 +68,7 @@ export default function AdminOrdersPage() {
     reviewOrderCompletion,
     cancelSalesOrder,
     recordOrderPayment,
+    recordOrderPaymentFollowup,
     getOrderAttachmentDownloadUrl,
     getOrderAttachmentPreviewUrl,
     approveOrderAttachmentShareability,
@@ -96,6 +107,7 @@ export default function AdminOrdersPage() {
     if (['paid', 'partial', 'pending'].includes(p)) return p
     return 'all'
   })
+  const [followupFilter, setFollowupFilter] = useState('all')
 
   // Synchronize when searchParams change
   useEffect(() => {
@@ -162,6 +174,20 @@ export default function AdminOrdersPage() {
     paymentMethod: 'cash',
     transactionReference: '',
     remarks: '',
+    error: null,
+    isSubmitting: false
+  })
+
+  // Payment Follow-up & Promise Extension Modal State
+  const [followupModal, setFollowupModal] = useState({
+    isOpen: false,
+    order: null,
+    entryKind: 'initial_promise',
+    promisedAmount: '',
+    promisedDate: '',
+    nextFollowupDate: '',
+    customerResponse: '',
+    callNotes: '',
     error: null,
     isSubmitting: false
   })
@@ -246,6 +272,125 @@ export default function AdminOrdersPage() {
         ...prev,
         isSubmitting: false,
         error: err.message || 'Failed to record payment. Please try again.'
+      }))
+    }
+  }
+
+  // Payment Follow-up & Promise Modal Handlers
+  const handleOpenFollowupModal = (order) => {
+    if (!canViewPaymentFollowups || !order) return
+    const summary = computePaymentFollowupSummary(order)
+    const remaining = calculateOutstandingBalance(order)
+    const hasExistingPromise = Boolean(summary.latest_promised_date)
+    const istToday = getIstDateString()
+
+    setFollowupModal({
+      isOpen: true,
+      order,
+      entryKind: hasExistingPromise ? 'promise_extension' : 'initial_promise',
+      promisedAmount:
+        summary.latest_promised_amount != null && summary.latest_promised_amount <= remaining
+          ? String(summary.latest_promised_amount)
+          : remaining > 0
+            ? String(remaining)
+            : '',
+      promisedDate: istToday || '',
+      nextFollowupDate: istToday || '',
+      customerResponse: '',
+      callNotes: '',
+      error: null,
+      isSubmitting: false
+    })
+  }
+
+  const handleCloseFollowupModal = () => {
+    setFollowupModal({
+      isOpen: false,
+      order: null,
+      entryKind: 'initial_promise',
+      promisedAmount: '',
+      promisedDate: '',
+      nextFollowupDate: '',
+      customerResponse: '',
+      callNotes: '',
+      error: null,
+      isSubmitting: false
+    })
+  }
+
+  const handleConfirmFollowup = async (e) => {
+    e.preventDefault()
+    if (!followupModal.order || !canViewPaymentFollowups) return
+
+    const remaining = calculateOutstandingBalance(followupModal.order)
+    if (remaining <= 0) {
+      setFollowupModal((prev) => ({ ...prev, error: 'Order balance is already settled.' }))
+      return
+    }
+
+    const cleanNotes = (followupModal.callNotes || '').trim()
+    if (cleanNotes.length < 3) {
+      setFollowupModal((prev) => ({ ...prev, error: 'Please enter call notes (at least 3 characters).' }))
+      return
+    }
+
+    const rawAmt = String(followupModal.promisedAmount || '').trim()
+    const hasAmt = rawAmt !== ''
+    const numAmt = hasAmt ? Number(rawAmt) : null
+
+    if (hasAmt && (Number.isNaN(numAmt) || numAmt <= 0)) {
+      setFollowupModal((prev) => ({ ...prev, error: 'Promised amount must be greater than zero.' }))
+      return
+    }
+    if (hasAmt && numAmt > remaining) {
+      setFollowupModal((prev) => ({
+        ...prev,
+        error: `Promised amount (₹${numAmt.toFixed(2)}) cannot exceed remaining balance (₹${remaining.toFixed(2)}).`
+      }))
+      return
+    }
+    if (hasAmt && !followupModal.promisedDate) {
+      setFollowupModal((prev) => ({
+        ...prev,
+        error: 'Promised payment date is required when recording a promised amount.'
+      }))
+      return
+    }
+    if (['initial_promise', 'promise_extension'].includes(followupModal.entryKind) && !followupModal.promisedDate) {
+      setFollowupModal((prev) => ({
+        ...prev,
+        error: 'Please choose a promised payment date for this promise/extension entry.'
+      }))
+      return
+    }
+
+    setFollowupModal((prev) => ({ ...prev, isSubmitting: true, error: null }))
+    try {
+      await recordOrderPaymentFollowup({
+        orderId: followupModal.order.id,
+        entryKind: followupModal.entryKind,
+        promisedAmount: numAmt,
+        promisedDate: followupModal.promisedDate || null,
+        nextFollowupDate: followupModal.nextFollowupDate || null,
+        customerResponse: followupModal.customerResponse.trim() || null,
+        callNotes: cleanNotes
+      })
+
+      showToast(
+        followupModal.entryKind === 'promise_extension'
+          ? 'Payment promise extension recorded in immutable history.'
+          : 'Payment follow-up logged successfully.'
+      )
+      if (loadOrderDetails) {
+        await loadOrderDetails(followupModal.order.id)
+      }
+      handleCloseFollowupModal()
+    } catch (err) {
+      console.error('Failed to record payment follow-up:', err)
+      setFollowupModal((prev) => ({
+        ...prev,
+        isSubmitting: false,
+        error: err.message || 'Failed to record follow-up. Please try again.'
       }))
     }
   }
@@ -686,6 +831,22 @@ export default function AdminOrdersPage() {
     return calculateMonthlyCycleMetrics(orders, currentCalendarMonth, currentCalendarYear, true)
   }, [orders, currentCalendarMonth, currentCalendarYear])
 
+  // Follow-up Reminder Counts across non-bin operational orders (Authorized roles ONLY)
+  const followupAlertCounts = useMemo(() => {
+    if (!canViewPaymentFollowups) {
+      return { dueToday: 0, overdue: 0 }
+    }
+    let dueToday = 0
+    let overdue = 0
+    for (const o of cycleOrders) {
+      if (o.is_in_bin || o.is_removed || o.status === 'cancelled') continue
+      const summary = computePaymentFollowupSummary(o)
+      if (summary.is_followup_due_today) dueToday += 1
+      if (summary.is_promise_overdue) overdue += 1
+    }
+    return { dueToday, overdue }
+  }, [cycleOrders, canViewPaymentFollowups])
+
   // Filtered Orders within active cycle (Strictly Increasing Numerical Order Sequence)
   const filteredOrders = useMemo(() => {
     const list = cycleOrders.filter((o) => {
@@ -707,6 +868,14 @@ export default function AdminOrdersPage() {
         return false
       }
 
+      // Follow-up & Promise filter (authorized roles only)
+      if (canViewPaymentFollowups && followupFilter !== 'all') {
+        const summary = computePaymentFollowupSummary(o)
+        if (followupFilter === 'due_today' && !summary.is_followup_due_today) return false
+        if (followupFilter === 'overdue' && !summary.is_promise_overdue) return false
+        if (followupFilter === 'has_promise' && !summary.latest_promised_date) return false
+      }
+
       // Search query
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase()
@@ -723,7 +892,7 @@ export default function AdminOrdersPage() {
     })
 
     return sortOrdersAscending(list)
-  }, [cycleOrders, activeTab, paymentFilter, searchQuery])
+  }, [cycleOrders, activeTab, paymentFilter, followupFilter, canViewPaymentFollowups, searchQuery])
 
   // Monthly Report Count
   const eligibleExportCount = useMemo(
@@ -1084,6 +1253,77 @@ export default function AdminOrdersPage() {
             <option value="partial">Partial</option>
             <option value="paid">Received</option>
           </select>
+
+          {canViewPaymentFollowups && (
+            <>
+              <select
+                className="form-select"
+                aria-label="Filter by payment follow-up status"
+                style={{ maxWidth: '220px' }}
+                value={followupFilter}
+                onChange={(e) => setFollowupFilter(e.target.value)}
+              >
+                <option value="all">All Follow-ups</option>
+                <option value="due_today">Follow-up Today ({followupAlertCounts.dueToday})</option>
+                <option value="overdue">Overdue Promises ({followupAlertCounts.overdue})</option>
+                <option value="has_promise">Has Active Promise</option>
+              </select>
+
+              {followupAlertCounts.dueToday > 0 && (
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={() => setFollowupFilter((prev) => (prev === 'due_today' ? 'all' : 'due_today'))}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    borderRadius: '999px',
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    background: followupFilter === 'due_today' ? '#fee2e2' : '#fff5f5',
+                    borderColor: '#fca5a5',
+                    color: '#991b1b'
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: '8px',
+                      height: '8px',
+                      borderRadius: '50%',
+                      background: '#dc2626',
+                      display: 'inline-block'
+                    }}
+                  />
+                  <span>Follow-up Today ({followupAlertCounts.dueToday})</span>
+                </button>
+              )}
+
+              {followupAlertCounts.overdue > 0 && (
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={() => setFollowupFilter((prev) => (prev === 'overdue' ? 'all' : 'overdue'))}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    borderRadius: '999px',
+                    padding: '6px 12px',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    background: followupFilter === 'overdue' ? '#fef2f2' : '#ffffff',
+                    borderColor: '#ef4444',
+                    color: '#b91c1c'
+                  }}
+                >
+                  <span>⚠️ Overdue ({followupAlertCounts.overdue})</span>
+                </button>
+              )}
+            </>
+          )}
         </div>
 
         {/* Orders Table Container */}
@@ -1120,6 +1360,7 @@ export default function AdminOrdersPage() {
                 ) : (
                   filteredOrders.map((o) => {
                     const dateParts = formatDateTimeParts(o.created_at)
+                    const followupSummary = canViewPaymentFollowups ? computePaymentFollowupSummary(o) : null
                     return (
                       <tr
                         key={o.id}
@@ -1127,7 +1368,25 @@ export default function AdminOrdersPage() {
                         onClick={() => setSelectedOrder(o)}
                       >
                         <td style={{ padding: '12px 14px', fontWeight: 600, color: '#0284c7' }}>
-                          {o.order_number || o.id}
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                            {canViewPaymentFollowups && followupSummary?.is_followup_due_today && (
+                              <span
+                                className="order-followup-due-dot"
+                                title="Payment follow-up required today (IST)"
+                                aria-label="Payment follow-up required today"
+                                style={{
+                                  width: '9px',
+                                  height: '9px',
+                                  borderRadius: '50%',
+                                  background: '#dc2626',
+                                  boxShadow: '0 0 0 2px #fee2e2',
+                                  flexShrink: 0,
+                                  display: 'inline-block'
+                                }}
+                              />
+                            )}
+                            <span>{o.order_number || o.id}</span>
+                          </div>
                         </td>
                         <td style={{ padding: '12px 14px', color: '#64748b' }}>
                           <div>{dateParts.date}</div>
@@ -1163,6 +1422,59 @@ export default function AdminOrdersPage() {
                           >
                             {o.payment_status === 'paid' ? 'RECEIVED' : (o.payment_status || 'pending').toUpperCase()}
                           </span>
+                          {canViewPaymentFollowups && followupSummary?.is_promise_overdue && (
+                            <span
+                              className="order-promise-overdue-badge"
+                              style={{
+                                display: 'block',
+                                marginTop: '4px',
+                                fontSize: '10px',
+                                background: '#fee2e2',
+                                color: '#991b1b',
+                                border: '1px solid #fca5a5',
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                fontWeight: 700
+                              }}
+                              title={`Promised date (${formatIstCalendarDate(followupSummary.latest_promised_date)}) passed without full payment`}
+                            >
+                              OVERDUE • {formatIstCalendarDate(followupSummary.latest_promised_date)}
+                            </span>
+                          )}
+                          {canViewPaymentFollowups && !followupSummary?.is_promise_overdue && followupSummary?.is_followup_due_today && (
+                            <span
+                              style={{
+                                display: 'block',
+                                marginTop: '4px',
+                                fontSize: '10px',
+                                background: '#fff1f2',
+                                color: '#be123c',
+                                border: '1px solid #fecdd3',
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                fontWeight: 700
+                              }}
+                            >
+                              Follow-up Today
+                            </span>
+                          )}
+                          {canViewPaymentFollowups &&
+                            !followupSummary?.is_promise_overdue &&
+                            !followupSummary?.is_followup_due_today &&
+                            followupSummary?.is_eligible &&
+                            followupSummary?.latest_promised_date && (
+                              <span
+                                style={{
+                                  display: 'block',
+                                  marginTop: '3px',
+                                  fontSize: '10px',
+                                  color: '#475569',
+                                  fontWeight: 500
+                                }}
+                              >
+                                Promised: {formatIstCalendarDate(followupSummary.latest_promised_date)}
+                              </span>
+                            )}
                         </td>
                         <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                           <span
@@ -1245,12 +1557,29 @@ export default function AdminOrdersPage() {
             ) : (
               filteredOrders.map((o) => {
                 const dateParts = formatDateTimeParts(o.created_at)
+                const followupSummary = canViewPaymentFollowups ? computePaymentFollowupSummary(o) : null
                 return (
                   <div key={o.id} className="admin-order-card-mobile" onClick={() => setSelectedOrder(o)}>
                     <div className="admin-order-card-mobile-top">
                       <div>
-                        <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0284c7' }}>
-                          {o.order_number || o.id}
+                        <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0284c7', display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
+                          {canViewPaymentFollowups && followupSummary?.is_followup_due_today && (
+                            <span
+                              className="order-followup-due-dot"
+                              title="Payment follow-up required today (IST)"
+                              aria-label="Payment follow-up required today"
+                              style={{
+                                width: '9px',
+                                height: '9px',
+                                borderRadius: '50%',
+                                background: '#dc2626',
+                                boxShadow: '0 0 0 2px #fee2e2',
+                                flexShrink: 0,
+                                display: 'inline-block'
+                              }}
+                            />
+                          )}
+                          <span>{o.order_number || o.id}</span>
                         </span>
                         <span style={{ display: 'block', fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
                           Created: {dateParts.date}
@@ -1309,6 +1638,65 @@ export default function AdminOrdersPage() {
                         {o.payment_status === 'paid' ? 'RECEIVED' : (o.payment_status || 'pending').toUpperCase()}
                       </span>
                     </div>
+
+                    {canViewPaymentFollowups &&
+                      (followupSummary?.is_followup_due_today ||
+                        followupSummary?.is_promise_overdue ||
+                        (followupSummary?.is_eligible && followupSummary?.latest_promised_date)) && (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                          {followupSummary?.is_promise_overdue && (
+                            <span
+                              className="order-promise-overdue-badge"
+                              style={{
+                                fontSize: '11px',
+                                background: '#fee2e2',
+                                color: '#991b1b',
+                                border: '1px solid #fca5a5',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                fontWeight: 700
+                              }}
+                            >
+                              ⚠️ OVERDUE • Promised {formatIstCalendarDate(followupSummary.latest_promised_date)}
+                            </span>
+                          )}
+                          {followupSummary?.is_followup_due_today && (
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                background: '#fff1f2',
+                                color: '#be123c',
+                                border: '1px solid #fecdd3',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                fontWeight: 700
+                              }}
+                            >
+                              ● Follow-up Today
+                            </span>
+                          )}
+                          {!followupSummary?.is_promise_overdue &&
+                            followupSummary?.is_eligible &&
+                            followupSummary?.latest_promised_date && (
+                              <span
+                                style={{
+                                  fontSize: '11px',
+                                  background: '#f8fafc',
+                                  color: '#475569',
+                                  border: '1px solid #e2e8f0',
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontWeight: 600
+                                }}
+                              >
+                                Promised: {formatIstCalendarDate(followupSummary.latest_promised_date)}
+                                {followupSummary.latest_promised_amount != null
+                                  ? ` (₹${Number(followupSummary.latest_promised_amount).toFixed(2)})`
+                                  : ''}
+                              </span>
+                            )}
+                        </div>
+                      )}
 
                     {/* Mobile Clean View Details Action */}
                     <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
@@ -1974,6 +2362,146 @@ export default function AdminOrdersPage() {
                     </div>
                   )}
 
+                  {/* Collection & Promise Tracker (Separate from Actual Received Payments) */}
+                  {!isInventoryStaff && canViewPaymentFollowups && (() => {
+                    const orderFollowupSummary = computePaymentFollowupSummary(displayOrder)
+                    const canLogFollowup =
+                      currentBal > 0 &&
+                      displayOrder.status !== 'cancelled' &&
+                      !displayOrder.is_in_bin &&
+                      !displayOrder.is_removed
+                    const hasAnyPromise = Boolean(orderFollowupSummary.latest_promised_date)
+                    return (
+                      <div
+                        className="order-promise-tracker-card"
+                        style={{
+                          marginTop: '12px',
+                          background: orderFollowupSummary.is_promise_overdue
+                            ? '#fef2f2'
+                            : orderFollowupSummary.is_followup_due_today
+                              ? '#fff1f2'
+                              : '#f8fafc',
+                          border: orderFollowupSummary.is_promise_overdue
+                            ? '1px solid #fca5a5'
+                            : orderFollowupSummary.is_followup_due_today
+                              ? '1px solid #fecdd3'
+                              : '1px solid #e2e8f0',
+                          borderRadius: '8px',
+                          padding: '12px 16px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+                              Collection &amp; Promise Tracker (IST)
+                            </strong>
+                            {orderFollowupSummary.is_followup_due_today && (
+                              <span
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  background: '#fee2e2',
+                                  color: '#991b1b'
+                                }}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#dc2626', display: 'inline-block' }}
+                                />
+                                Follow-up Due Today
+                              </span>
+                            )}
+                            {orderFollowupSummary.is_promise_overdue && (
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 700,
+                                  background: '#dc2626',
+                                  color: '#ffffff'
+                                }}
+                              >
+                                OVERDUE PROMISE
+                              </span>
+                            )}
+                            {currentBal <= 0 && (
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  background: '#dcfce7',
+                                  color: '#166534'
+                                }}
+                              >
+                                ✓ Balance Settled
+                              </span>
+                            )}
+                          </div>
+
+                          {canLogFollowup && (
+                            <button
+                              type="button"
+                              id="order-log-followup-btn"
+                              className="btn-outline btn-sm"
+                              style={{
+                                padding: '6px 12px',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                background: '#ffffff',
+                                color: '#0369a1',
+                                borderColor: '#7dd3fc'
+                              }}
+                              onClick={() => handleOpenFollowupModal(displayOrder)}
+                            >
+                              {hasAnyPromise ? '📞 Log Follow-up / Extend Promise' : '📞 Log Follow-up / Add Promise'}
+                            </button>
+                          )}
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(165px, 1fr))', gap: '10px', fontSize: '12.5px' }}>
+                          <div>
+                            <div style={{ color: '#64748b', fontSize: '11px' }}>Promised Amount (Not Received)</div>
+                            <div style={{ fontWeight: 700, color: '#0f172a' }}>
+                              {orderFollowupSummary.latest_promised_amount != null
+                                ? `₹${Number(orderFollowupSummary.latest_promised_amount).toFixed(2)}`
+                                : '—'}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ color: '#64748b', fontSize: '11px' }}>Promised Payment Date</div>
+                            <div style={{ fontWeight: 600, color: orderFollowupSummary.is_promise_overdue ? '#b91c1c' : '#0f172a' }}>
+                              {formatIstCalendarDate(orderFollowupSummary.latest_promised_date)}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ color: '#64748b', fontSize: '11px' }}>Next Scheduled Follow-up</div>
+                            <div style={{ fontWeight: 600, color: orderFollowupSummary.is_followup_due_today ? '#be123c' : '#0f172a' }}>
+                              {formatIstCalendarDate(orderFollowupSummary.next_followup_date)}
+                            </div>
+                          </div>
+                          <div>
+                            <div style={{ color: '#64748b', fontSize: '11px' }}>Follow-ups / Extensions</div>
+                            <div style={{ fontWeight: 600, color: '#334155' }}>
+                              {orderFollowupSummary.followup_count || 0} logged • {orderFollowupSummary.extension_count || 0} ext.
+                            </div>
+                          </div>
+                        </div>
+
+                        <div style={{ marginTop: '8px', fontSize: '11px', color: '#64748b' }}>
+                          Note: Promised amounts are collection commitments only and never reduce Actual Balance Due until a receipt is recorded.
+                        </div>
+                      </div>
+                    )
+                  })()}
+
                   {/* Payment History */}
                   <div style={{ marginTop: '16px' }}>
                     <div style={{ fontWeight: 600, marginBottom: '8px', color: '#0f172a' }}>
@@ -2058,6 +2586,128 @@ export default function AdminOrdersPage() {
                       </div>
                     )}
                   </div>
+
+                  {/* Append-Only Payment Follow-up & Promise History Timeline */}
+                  {!isInventoryStaff && canViewPaymentFollowups && (
+                    <div style={{ marginTop: '16px' }} className="order-followup-timeline-section">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ fontWeight: 600, color: '#0f172a' }}>
+                          Payment Follow-up &amp; Promise History (Immutable)
+                        </div>
+                        <span style={{ fontSize: '11px', color: '#64748b' }}>
+                          Append-only audit timeline • Every missed promise &amp; extension is preserved
+                        </span>
+                      </div>
+                      {Array.isArray(displayOrder.order_payment_followups) && displayOrder.order_payment_followups.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                          {[...displayOrder.order_payment_followups]
+                            .sort((a, b) => {
+                              const seqDiff = (Number(a.sequence_no) || 0) - (Number(b.sequence_no) || 0)
+                              if (seqDiff !== 0) return seqDiff
+                              return new Date(a.created_at || 0) - new Date(b.created_at || 0)
+                            })
+                            .map((entry) => {
+                              const ts = formatDateTimeParts(entry.created_at)
+                              const kindLabel =
+                                PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS[entry.entry_kind] ||
+                                (entry.entry_kind || 'FOLLOWUP').replace(/_/g, ' ')
+                              return (
+                                <div
+                                  key={entry.id}
+                                  style={{
+                                    border: entry.is_extension ? '1px solid #fde68a' : '1px solid #e2e8f0',
+                                    background: entry.is_extension ? '#fffbeb' : '#ffffff',
+                                    borderRadius: '6px',
+                                    padding: '10px 12px',
+                                    fontSize: '12.5px'
+                                  }}
+                                >
+                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                      <span
+                                        style={{
+                                          fontSize: '11px',
+                                          fontWeight: 700,
+                                          padding: '2px 7px',
+                                          borderRadius: '4px',
+                                          background: entry.is_extension ? '#fef3c7' : '#e0f2fe',
+                                          color: entry.is_extension ? '#92400e' : '#0369a1'
+                                        }}
+                                      >
+                                        #{entry.sequence_no || '—'} • {kindLabel}
+                                      </span>
+                                      {entry.customer_response && (
+                                        <span
+                                          style={{
+                                            fontSize: '11px',
+                                            fontWeight: 600,
+                                            padding: '2px 7px',
+                                            borderRadius: '4px',
+                                            background: '#f1f5f9',
+                                            color: '#334155'
+                                          }}
+                                        >
+                                          {entry.customer_response}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                      {ts.date} {ts.time} IST • By <strong>{entry.created_by_name || 'Staff'}</strong>
+                                      {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
+                                      {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
+                                    </div>
+                                  </div>
+
+                                  {entry.is_extension && entry.previous_promised_date && (
+                                    <div style={{ fontSize: '11.5px', color: '#92400e', fontWeight: 600, marginBottom: '4px' }}>
+                                      Extended from {formatIstCalendarDate(entry.previous_promised_date)}
+                                      {entry.previous_promised_amount != null
+                                        ? ` (₹${Number(entry.previous_promised_amount).toFixed(2)})`
+                                        : ''}{' '}
+                                      → {formatIstCalendarDate(entry.promised_date)}
+                                      {entry.promised_amount != null
+                                        ? ` (₹${Number(entry.promised_amount).toFixed(2)})`
+                                        : ''}
+                                    </div>
+                                  )}
+
+                                  <div style={{ color: '#1e293b', lineHeight: 1.45, marginBottom: '6px' }}>
+                                    {entry.call_notes}
+                                  </div>
+
+                                  <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '11.5px', color: '#475569' }}>
+                                    {entry.promised_date && (
+                                      <span>
+                                        <strong>Promised Date:</strong> {formatIstCalendarDate(entry.promised_date)}
+                                      </span>
+                                    )}
+                                    {entry.promised_amount != null && (
+                                      <span>
+                                        <strong>Promised Amt (Unpaid Commitment):</strong> ₹{Number(entry.promised_amount).toFixed(2)}
+                                      </span>
+                                    )}
+                                    {entry.next_followup_date && (
+                                      <span>
+                                        <strong>Next Follow-up:</strong> {formatIstCalendarDate(entry.next_followup_date)}
+                                      </span>
+                                    )}
+                                    {entry.balance_at_entry != null && (
+                                      <span>
+                                        <strong>Actual Balance Then:</strong> ₹{Number(entry.balance_at_entry).toFixed(2)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                        </div>
+                      ) : (
+                        <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
+                          No payment follow-up notes or promises recorded yet.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Supporting Documents (Order Attachments) */}
                   <div style={{ marginTop: '16px' }}>
@@ -2961,6 +3611,205 @@ export default function AdminOrdersPage() {
             </div>
           </div>
         )}
+
+        {/* Record Payment Follow-up & Promise Extension Modal */}
+        {canViewPaymentFollowups && followupModal.isOpen && followupModal.order && (() => {
+          const modalOrder = followupModal.order
+          const modalBalance = calculateOutstandingBalance(modalOrder)
+          const modalSummary = computePaymentFollowupSummary(modalOrder)
+          return (
+            <div
+              className="admin-modal-backdrop"
+              onClick={() => !followupModal.isSubmitting && handleCloseFollowupModal()}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="followup-modal-title"
+              style={{ zIndex: 1210 }}
+            >
+              <div
+                className="admin-modal-dialog"
+                onClick={(e) => e.stopPropagation()}
+                style={{ maxWidth: '520px', width: 'min(520px, calc(100vw - 24px))', maxHeight: '90vh', overflowY: 'auto' }}
+              >
+                <div className="admin-modal-header">
+                  <h3 id="followup-modal-title" className="admin-modal-title">
+                    Payment Follow-up — {modalOrder.order_number || modalOrder.id}
+                  </h3>
+                  <button
+                    type="button"
+                    className="modal-close-btn"
+                    onClick={handleCloseFollowupModal}
+                    disabled={followupModal.isSubmitting}
+                    aria-label="Close follow-up modal"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <form onSubmit={handleConfirmFollowup}>
+                  <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px' }}>
+                    {followupModal.error && (
+                      <div
+                        style={{
+                          background: '#fee2e2',
+                          border: '1px solid #f87171',
+                          borderRadius: '6px',
+                          padding: '10px 12px',
+                          fontSize: '13px',
+                          color: '#991b1b'
+                        }}
+                      >
+                        {followupModal.error}
+                      </div>
+                    )}
+
+                    <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '12.5px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                        <span style={{ color: '#64748b' }}>Actual Balance Due (Unpaid):</span>
+                        <strong style={{ color: '#b91c1c' }}>₹{modalBalance.toFixed(2)}</strong>
+                      </div>
+                      {modalSummary.latest_promised_date && (
+                        <div style={{ fontSize: '12px', color: '#475569' }}>
+                          Prior Promise: <strong>{formatIstCalendarDate(modalSummary.latest_promised_date)}</strong>
+                          {modalSummary.latest_promised_amount != null
+                            ? ` (₹${Number(modalSummary.latest_promised_amount).toFixed(2)})`
+                            : ''}{' '}
+                          — preserved permanently in history.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="followup-entry-kind" className="form-label" style={{ fontWeight: 600 }}>
+                        Follow-up Entry Type *
+                      </label>
+                      <select
+                        id="followup-entry-kind"
+                        className="form-select"
+                        value={followupModal.entryKind}
+                        onChange={(e) => setFollowupModal((prev) => ({ ...prev, entryKind: e.target.value }))}
+                        disabled={followupModal.isSubmitting}
+                      >
+                        {Object.entries(PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label htmlFor="followup-promised-amount" className="form-label" style={{ fontWeight: 600 }}>
+                          Promised Amount (₹)
+                        </label>
+                        <input
+                          id="followup-promised-amount"
+                          type="number"
+                          min="0.01"
+                          max={modalBalance}
+                          step="0.01"
+                          className="form-input"
+                          value={followupModal.promisedAmount}
+                          onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedAmount: e.target.value }))}
+                          disabled={followupModal.isSubmitting}
+                          placeholder={`Up to ₹${modalBalance.toFixed(2)}`}
+                        />
+                      </div>
+
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label htmlFor="followup-promised-date" className="form-label" style={{ fontWeight: 600 }}>
+                          Promised Date (IST){' '}
+                          {['initial_promise', 'promise_extension'].includes(followupModal.entryKind) ? '*' : ''}
+                        </label>
+                        <input
+                          id="followup-promised-date"
+                          type="date"
+                          className="form-input"
+                          value={followupModal.promisedDate}
+                          onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedDate: e.target.value }))}
+                          disabled={followupModal.isSubmitting}
+                          required={['initial_promise', 'promise_extension'].includes(followupModal.entryKind)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="followup-next-date" className="form-label" style={{ fontWeight: 600 }}>
+                        Next Follow-up Date (IST Reminder)
+                      </label>
+                      <input
+                        id="followup-next-date"
+                        type="date"
+                        className="form-input"
+                        value={followupModal.nextFollowupDate}
+                        onChange={(e) => setFollowupModal((prev) => ({ ...prev, nextFollowupDate: e.target.value }))}
+                        disabled={followupModal.isSubmitting}
+                      />
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="followup-customer-response" className="form-label" style={{ fontWeight: 600 }}>
+                        Customer Response (Optional)
+                      </label>
+                      <input
+                        id="followup-customer-response"
+                        type="text"
+                        list="followup-response-presets"
+                        className="form-input"
+                        value={followupModal.customerResponse}
+                        onChange={(e) => setFollowupModal((prev) => ({ ...prev, customerResponse: e.target.value }))}
+                        disabled={followupModal.isSubmitting}
+                        placeholder="Select or type customer response..."
+                      />
+                      <datalist id="followup-response-presets">
+                        {CUSTOMER_RESPONSE_PRESETS.map((preset) => (
+                          <option key={preset} value={preset} />
+                        ))}
+                      </datalist>
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="followup-call-notes" className="form-label" style={{ fontWeight: 600 }}>
+                        Call Notes &amp; Outcome *
+                      </label>
+                      <textarea
+                        id="followup-call-notes"
+                        className="form-input"
+                        rows="3"
+                        value={followupModal.callNotes}
+                        onChange={(e) => setFollowupModal((prev) => ({ ...prev, callNotes: e.target.value }))}
+                        disabled={followupModal.isSubmitting}
+                        required
+                        placeholder="Record call summary, agreed payment mode, extension reason..."
+                      />
+                    </div>
+                  </div>
+
+                  <div className="admin-modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button
+                      type="button"
+                      className="btn-outline"
+                      onClick={handleCloseFollowupModal}
+                      disabled={followupModal.isSubmitting}
+                      style={{ minHeight: '40px', padding: '8px 16px', fontSize: '13px' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={followupModal.isSubmitting}
+                      style={{ minHeight: '40px', padding: '8px 18px', fontSize: '13px', fontWeight: 600 }}
+                    >
+                      {followupModal.isSubmitting ? 'Saving...' : 'Save Follow-up History'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )
+        })()}
 
       </div>
       {isCustomerEmailModalOpen && selectedOrder && (() => {
