@@ -10,12 +10,10 @@
 --    triggers) and revoke all direct table privileges from PUBLIC, anon, and
 --    authenticated so all access flows exclusively through SECURITY DEFINER RPCs.
 -- 3. Enforce exact 7-role RBAC matrix:
---    - VIEW reminders, active promises & chronological history (for already
---      authorized orders): ALL 7 active staff roles
---      ('superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff').
---    - CREATE follow-ups or promise extensions: STRICTLY ONLY
---      ('superadmin', 'hr', 'account').
---      Admin, technical, engineer, and inventory_staff are view-only.
+--    - VIEW reminders, active promises, chronological history & CREATE/EXTEND
+--      follow-ups: ('superadmin', 'admin', 'hr', 'account').
+--    - NO access to payment follow-up data or actions:
+--      ('technical', 'engineer', 'inventory_staff').
 --    - UPDATE / DELETE history: NOBODY (database trigger enforced).
 -- 4. Compute promise fulfillment per promise window [promise.created_at, next_promise.created_at)
 --    using actual order_payments so partial installments fulfilled on time do
@@ -162,8 +160,8 @@ END $$;
 -- ----------------------------------------------------------------------------
 -- 4. SECURE RPC: public.record_order_payment_followup
 -- ----------------------------------------------------------------------------
--- Strictly restricted to ('superadmin', 'hr', 'account').
--- Admin, technical, engineer, and inventory_staff are denied write access.
+-- Strictly restricted to ('superadmin', 'admin', 'hr', 'account').
+-- Technical, engineer, and inventory_staff are denied access.
 CREATE OR REPLACE FUNCTION public.record_order_payment_followup(
   p_order_id UUID,
   p_entry_kind TEXT DEFAULT 'followup_call',
@@ -212,14 +210,14 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  -- 2. Verify active role authorization (strictly superadmin, hr, account ONLY)
+  -- 2. Verify active role authorization (strictly superadmin, admin, hr, account ONLY)
   SELECT role, full_name, email, employee_code
   INTO v_actor_role, v_actor_name, v_actor_email, v_actor_code
   FROM public.admin_users
   WHERE id = v_actor_id AND is_active = true;
 
-  IF v_actor_role IS NULL OR v_actor_role NOT IN ('superadmin', 'hr', 'account') THEN
-    RAISE EXCEPTION 'Access denied: Creating payment follow-ups or extensions is restricted to Superadmin, HR, and Accounts.'
+  IF v_actor_role IS NULL OR v_actor_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN
+    RAISE EXCEPTION 'Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.'
       USING ERRCODE = '42501';
   END IF;
 
@@ -504,9 +502,9 @@ GRANT EXECUTE ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMER
 -- ----------------------------------------------------------------------------
 -- 5. SECURE RPC: public.get_order_payment_followups
 -- ----------------------------------------------------------------------------
--- All 7 active staff roles ('superadmin', 'admin', 'hr', 'account', 'technical',
--- 'engineer', 'inventory_staff') can inspect complete chronological follow-up
--- history strictly for orders they are already authorized to view in get_admin_orders.
+-- Restricted strictly to ('superadmin', 'admin', 'hr', 'account') on orders
+-- within their authorized visibility scope. Technical, engineer, and
+-- inventory_staff are denied all access.
 -- Computes per-promise installment fulfillment from order_payments within each
 -- promise's active time window without ever altering immutable history rows.
 CREATE OR REPLACE FUNCTION public.get_order_payment_followups(p_order_id UUID)
@@ -529,15 +527,15 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  -- 2. Verify active staff role across all 7 staff roles
+  -- 2. Verify authorized staff role (superadmin, admin, hr, account ONLY)
   v_role := public.get_staff_role();
-  IF v_role IS NULL OR v_role NOT IN ('superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff') THEN
-    RAISE EXCEPTION 'Access denied: Active staff authorization required.'
+  IF v_role IS NULL OR v_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN
+    RAISE EXCEPTION 'Access denied: Payment follow-up history is restricted to Superadmin, Admin, HR, and Accounts.'
       USING ERRCODE = '42501';
   END IF;
 
   -- 3. Verify target order exists and caller has exact row visibility parity
-  SELECT id, status, is_in_bin, is_removed, assigned_engineer_id, created_by
+  SELECT id, status, is_in_bin, is_removed
   INTO v_order
   FROM public.orders
   WHERE id = p_order_id;
@@ -547,27 +545,7 @@ BEGIN
       USING ERRCODE = 'no_data_found';
   END IF;
 
-  IF v_role = 'inventory_staff' AND (
-    COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false) OR v_order.status = 'cancelled'
-  ) THEN
-    RAISE EXCEPTION 'Access denied: Order is outside Inventory Staff visibility scope.'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF v_role = 'engineer' AND (
-    COALESCE(v_order.is_in_bin, false)
-    OR COALESCE(v_order.is_removed, false)
-    OR NOT (
-      v_order.assigned_engineer_id = v_actor_id OR
-      v_order.created_by = v_actor_id OR
-      (v_order.assigned_engineer_id IS NULL AND v_order.status IN ('new', 'processing'))
-    )
-  ) THEN
-    RAISE EXCEPTION 'Access denied: Order is outside Engineer visibility scope.'
-      USING ERRCODE = '42501';
-  END IF;
-
-  IF v_role IN ('technical', 'hr', 'account') AND (
+  IF v_role IN ('hr', 'account') AND (
     COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false)
   ) THEN
     RAISE EXCEPTION 'Access denied: Order is outside authorized operational scope.'
@@ -686,13 +664,13 @@ REVOKE ALL ON FUNCTION public.get_order_payment_followups(UUID) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.get_order_payment_followups(UUID) TO authenticated;
 
 -- ----------------------------------------------------------------------------
--- 6. UPDATE RPC: public.get_admin_orders (All 7 Staff Roles See Authorized Summaries)
+-- 6. UPDATE RPC: public.get_admin_orders (Add Role-Protected Follow-up Summary)
 -- ----------------------------------------------------------------------------
 -- Preserves all visibility filters, PII redactions (hr), financial masking
 -- (inventory_staff), and cost_price_snapshot access from 20261120000023.
 -- Projects payment_followup_summary (Asia/Kolkata calendar math + installment
--- fulfillment against order_payments) for ALL 7 active staff roles on rows
--- already within their row-level visibility scope.
+-- fulfillment against order_payments) strictly for ('superadmin', 'admin', 'hr',
+-- 'account'); strictly NULL for ('technical', 'engineer', 'inventory_staff').
 CREATE OR REPLACE FUNCTION public.get_admin_orders(
   p_status text DEFAULT NULL::text,
   p_limit integer DEFAULT NULL::integer,
@@ -831,13 +809,12 @@ BEGIN
       'is_in_bin', o.is_in_bin,
       'is_removed', o.is_removed,
       'updated_at', o.updated_at,
-      'payment_followup_summary', (
-        SELECT pg_catalog.jsonb_build_object(
-          'ist_today', v_ist_today,
-          'outstanding_balance', CASE
-            WHEN v_role = 'inventory_staff' THEN NULL
-            ELSE GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0))
-          END,
+      'payment_followup_summary', CASE
+        WHEN v_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN NULL
+        ELSE (
+          SELECT pg_catalog.jsonb_build_object(
+            'ist_today', v_ist_today,
+            'outstanding_balance', GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)),
           'followup_count', COALESCE(stats.followup_count, 0),
           'promise_count', COALESCE(stats.promise_count, 0),
           'extension_count', COALESCE(stats.extension_count, 0),
@@ -944,7 +921,8 @@ BEGIN
             AND lp.created_at IS NOT NULL
             AND op.received_at >= lp.created_at
         ) lp_pay ON true
-      ),
+        )
+      END,
       'order_items', COALESCE((
         SELECT jsonb_agg(
           jsonb_build_object(

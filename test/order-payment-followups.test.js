@@ -4,12 +4,16 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
+  PAYMENT_FOLLOWUP_ALLOWED_ROLES,
   PAYMENT_FOLLOWUP_VIEW_ROLES,
   PAYMENT_FOLLOWUP_CREATE_ROLES,
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
+  canAccessPaymentFollowups,
   getIstDateString,
+  getIstDaysDifference,
   formatIstCalendarDate,
+  getFollowupListPillInfo,
   calculateOutstandingBalance,
   evaluateFollowupPromises,
   computePaymentFollowupSummary
@@ -31,16 +35,7 @@ const dataProviderSrc = fs.readFileSync(dataProviderPath, 'utf8')
 
 // Helper simulating concurrency-safe transactional RPC execution + 7-role RBAC + promise windows
 function createFollowupSimulator() {
-  const VIEW_ROLES = new Set([
-    'superadmin',
-    'admin',
-    'hr',
-    'account',
-    'technical',
-    'engineer',
-    'inventory_staff'
-  ])
-  const CREATE_ROLES = new Set(['superadmin', 'hr', 'account'])
+  const ALLOWED_ROLES = new Set(['superadmin', 'admin', 'hr', 'account'])
 
   const orders = new Map()
   const followups = []
@@ -112,8 +107,8 @@ function createFollowupSimulator() {
   }) {
     if (!actorId) throw new Error('insufficient_privilege: Authentication required')
     const normalizedRole = String(actorRole || '').toLowerCase()
-    if (!CREATE_ROLES.has(normalizedRole)) {
-      throw new Error('42501: Access denied to create payment follow-ups or extensions')
+    if (!ALLOWED_ROLES.has(normalizedRole)) {
+      throw new Error('42501: Access denied to payment follow-up actions')
     }
 
     return acquireRowLock(orderId, async () => {
@@ -199,46 +194,39 @@ function createFollowupSimulator() {
   function getFollowups({ actorId, actorRole, orderId, referenceNow = new Date() }) {
     if (!actorId) throw new Error('insufficient_privilege')
     const normalizedRole = String(actorRole || '').toLowerCase()
-    if (!VIEW_ROLES.has(normalizedRole)) {
-      throw new Error('42501: Access denied')
+    if (!ALLOWED_ROLES.has(normalizedRole)) {
+      throw new Error('42501: Access denied to payment follow-up history')
     }
     const order = orders.get(orderId)
     if (!order) throw new Error('no_data_found')
-    if (!isOrderVisibleToRole(order, actorId, normalizedRole)) {
-      throw new Error('42501: Order outside role visibility scope')
+    if (['hr', 'account'].includes(normalizedRole) && (order.is_in_bin || order.is_removed)) {
+      throw new Error('42501: Order outside operational visibility scope')
     }
 
     const raw = followups.filter((f) => f.order_id === orderId)
     const orderPays = payments.filter((p) => p.order_id === orderId)
-    const evaluated = evaluateFollowupPromises(order, raw, orderPays, referenceNow)
-
-    return evaluated.map((entry) => ({
-      ...entry,
-      balance_at_entry: normalizedRole === 'inventory_staff' ? null : entry.balance_at_entry
-    }))
+    return evaluateFollowupPromises(order, raw, orderPays, referenceNow)
   }
 
   function getAdminOrders({ actorId, actorRole, referenceNow = new Date() }) {
     if (!actorId) throw new Error('insufficient_privilege')
     const normalizedRole = String(actorRole || '').toLowerCase()
-    if (!VIEW_ROLES.has(normalizedRole)) throw new Error('42501: Access denied')
 
     const result = []
     for (const order of orders.values()) {
       if (!isOrderVisibleToRole(order, actorId, normalizedRole)) continue
       const orderFollowups = followups.filter((f) => f.order_id === order.id)
       const orderPays = payments.filter((p) => p.order_id === order.id)
-      const summary = computePaymentFollowupSummary(order, orderFollowups, referenceNow, orderPays)
+      const summary = ALLOWED_ROLES.has(normalizedRole)
+        ? computePaymentFollowupSummary(order, orderFollowups, referenceNow, orderPays)
+        : null
       result.push({
         ...order,
         contact_info: normalizedRole === 'hr' ? '[REDACTED: HR Privacy Policy]' : order.contact_info,
         total_amount: normalizedRole === 'inventory_staff' ? null : order.total_amount,
         paid_amount: normalizedRole === 'inventory_staff' ? null : order.paid_amount,
         payment_status: normalizedRole === 'inventory_staff' ? null : order.payment_status,
-        payment_followup_summary: {
-          ...summary,
-          outstanding_balance: normalizedRole === 'inventory_staff' ? null : summary.outstanding_balance
-        }
+        payment_followup_summary: summary
       })
     }
     return result
@@ -258,7 +246,7 @@ function createFollowupSimulator() {
   }
 }
 
-test('Suite 1: Migration SQL Schema, Corrected 7-Role RBAC, Window Math & Safeguards', async (t) => {
+test('Suite 1: Migration SQL Schema, 4/3 Role Scope, Window Math & Financial Safeguards', async (t) => {
   await t.test('1.1: Dedicated append-only table with RESTRICT foreign keys and zero direct table access', () => {
     assert.match(migrationSql, /CREATE TABLE IF NOT EXISTS public\.order_payment_followups/i)
     assert.match(migrationSql, /order_id UUID NOT NULL REFERENCES public\.orders\(id\) ON DELETE RESTRICT/i)
@@ -268,29 +256,18 @@ test('Suite 1: Migration SQL Schema, Corrected 7-Role RBAC, Window Math & Safegu
     assert.match(migrationSql, /REVOKE ALL ON TABLE public\.order_payment_followups FROM PUBLIC, anon, authenticated/i)
   })
 
-  await t.test('1.2: record_order_payment_followup restricts writes strictly to superadmin, hr, account', () => {
-    assert.match(migrationSql, /v_actor_role NOT IN \('superadmin', 'hr', 'account'\)/i)
+  await t.test('1.2: record_order_payment_followup & get_order_payment_followups restrict strictly to superadmin, admin, hr, account', () => {
+    assert.match(migrationSql, /v_actor_role NOT IN \('superadmin', 'admin', 'hr', 'account'\)/i)
+    assert.match(migrationSql, /v_role NOT IN \('superadmin', 'admin', 'hr', 'account'\)/i)
+    assert.match(migrationSql, /WHEN v_role NOT IN \('superadmin', 'admin', 'hr', 'account'\) THEN NULL/i)
     assert.match(migrationSql, /SELECT \*\s+INTO v_order\s+FROM public\.orders\s+WHERE id = p_order_id\s+FOR UPDATE/i)
     assert.match(migrationSql, /clock_timestamp\(\)/i)
     assert.doesNotMatch(migrationSql, /'accountant'/i, 'Canonical role account used in DB')
   })
 
-  await t.test('1.3: get_order_payment_followups & get_admin_orders permit all 7 active staff roles with row scoping and masking', () => {
-    assert.match(
-      migrationSql,
-      /v_role NOT IN \('superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff'\)/i
-    )
-    assert.match(migrationSql, /CASE\s+WHEN v_role = 'inventory_staff' THEN NULL\s+ELSE f\.balance_at_entry/i)
-    assert.match(
-      migrationSql,
-      /'outstanding_balance', CASE\s+WHEN v_role = 'inventory_staff' THEN NULL\s+ELSE GREATEST\(0, COALESCE\(o\.total_amount, 0\) - COALESCE\(o\.paid_amount, 0\)\)/i
-    )
-    assert.doesNotMatch(
-      migrationSql,
-      /WHEN v_role NOT IN \('superadmin', 'admin', 'hr', 'account'\) THEN NULL/i,
-      'Must NOT null payment_followup_summary for technical, engineer, or inventory_staff'
-    )
+  await t.test('1.3: get_admin_orders preserves HR PII redaction & inventory_staff NULL masking', () => {
     assert.match(migrationSql, /'\[REDACTED: HR Privacy Policy\]'/)
+    assert.match(migrationSql, /WHEN v_role = 'inventory_staff' THEN NULL/)
     assert.match(migrationSql, /WHEN v_role IN \('superadmin', 'admin', 'account'\) THEN oi\.cost_price_snapshot/)
   })
 
@@ -303,25 +280,26 @@ test('Suite 1: Migration SQL Schema, Corrected 7-Role RBAC, Window Math & Safegu
   })
 })
 
-test('Suite 2: Exact 7-Role RBAC Verification (View vs Create + Row Visibility + Masking)', async (t) => {
-  const allSevenRoles = ['superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff']
-  const createRoles = ['superadmin', 'hr', 'account']
-  const viewOnlyRoles = ['admin', 'technical', 'engineer', 'inventory_staff']
+test('Suite 2: Exact 7-Role RBAC Verification (Allowed vs Denied)', async (t) => {
+  const allowedRoles = ['superadmin', 'admin', 'hr', 'account']
+  const deniedRoles = ['technical', 'engineer', 'inventory_staff']
 
-  await t.test('2.1: UI helpers enforce exact View vs Create capability matrix using canonical account role', () => {
-    assert.deepEqual(PAYMENT_FOLLOWUP_VIEW_ROLES, allSevenRoles)
-    assert.deepEqual(PAYMENT_FOLLOWUP_CREATE_ROLES, createRoles)
+  await t.test('2.1: UI helpers enforce canonical superadmin/admin/hr/account role list only', () => {
+    assert.deepEqual(PAYMENT_FOLLOWUP_ALLOWED_ROLES, allowedRoles)
+    assert.deepEqual(PAYMENT_FOLLOWUP_VIEW_ROLES, allowedRoles)
+    assert.deepEqual(PAYMENT_FOLLOWUP_CREATE_ROLES, allowedRoles)
 
-    for (const role of allSevenRoles) {
+    for (const role of allowedRoles) {
       assert.equal(canViewPaymentFollowups(role), true, `${role} must view follow-ups`)
+      assert.equal(canCreatePaymentFollowups(role), true, `${role} must create/extend follow-ups`)
+      assert.equal(canAccessPaymentFollowups(role), true)
     }
-    for (const role of createRoles) {
-      assert.equal(canCreatePaymentFollowups(role), true, `${role} must create follow-ups`)
+    for (const role of deniedRoles) {
+      assert.equal(canViewPaymentFollowups(role), false, `${role} must have NO follow-up view access`)
+      assert.equal(canCreatePaymentFollowups(role), false, `${role} must have NO follow-up create access`)
+      assert.equal(canAccessPaymentFollowups(role), false)
     }
-    for (const role of viewOnlyRoles) {
-      assert.equal(canCreatePaymentFollowups(role), false, `${role} must be strictly view-only`)
-    }
-    assert.equal(canCreatePaymentFollowups('accountant'), false, 'Use canonical account role only')
+    assert.equal(canViewPaymentFollowups('accountant'), false, 'Use canonical account role')
     assert.equal(canViewPaymentFollowups(null), false)
   })
 
@@ -338,49 +316,41 @@ test('Suite 2: Exact 7-Role RBAC Verification (View vs Create + Row Visibility +
     is_in_bin: false,
     is_removed: false
   })
-  sim.seedOrder({
-    id: 'ord-peer-only',
-    order_number: 'ARS-ORD-02002',
-    contact_info: '9999988888',
-    status: 'processing',
-    total_amount: 12000,
-    paid_amount: 0,
-    assigned_engineer_id: 'u-other-engineer',
-    created_by: 'u-admin',
-    is_in_bin: false,
-    is_removed: false
-  })
-  sim.seedOrder({
-    id: 'ord-cancelled',
-    order_number: 'ARS-ORD-02003',
-    contact_info: '8888877777',
-    status: 'cancelled',
-    total_amount: 15000,
-    paid_amount: 0,
-    assigned_engineer_id: 'u-engineer',
-    created_by: 'u-admin',
-    is_in_bin: false,
-    is_removed: false
-  })
 
-  await t.test('2.2: Strictly superadmin, hr, and account can create; admin/technical/engineer/inventory_staff blocked', async () => {
-    for (const role of createRoles) {
+  await t.test('2.2: Authorized roles (superadmin, admin, hr, account) can view & schedule/extend follow-ups including on completed unpaid orders', async () => {
+    for (const role of allowedRoles) {
       const entry = await sim.recordOrderPaymentFollowup({
         actorId: `u-${role}`,
         actorRole: role,
-        actorName: `Creator (${role})`,
+        actorName: `Staff (${role})`,
         orderId: 'ord-eng-assigned',
         entryKind: role === 'superadmin' ? 'initial_promise' : 'followup_call',
         promisedAmount: role === 'superadmin' ? 5000 : null,
         promisedDate: role === 'superadmin' ? '2026-12-03' : null,
         nextFollowupDate: '2026-12-05',
-        callNotes: `Authorized follow-up recorded by ${role}`,
+        callNotes: `Follow-up scheduled by ${role}`,
         createdAt: '2026-12-01T10:00:00.000Z'
       })
       assert.equal(entry.created_by_role, role)
+      assert.equal(entry.balance_at_entry, 15000)
     }
 
-    for (const role of viewOnlyRoles) {
+    const nowDec5 = new Date('2026-12-05T06:00:00.000Z')
+    for (const role of allowedRoles) {
+      const history = sim.getFollowups({ actorId: `u-${role}`, actorRole: role, orderId: 'ord-eng-assigned', referenceNow: nowDec5 })
+      assert.equal(history.length, 4)
+      const [ord] = sim.getAdminOrders({ actorId: `u-${role}`, actorRole: role, referenceNow: nowDec5 })
+      assert.ok(ord.payment_followup_summary !== null)
+      assert.equal(ord.payment_followup_summary.is_promise_overdue, true)
+      assert.equal(ord.payment_followup_summary.is_followup_due_today, true)
+      if (role === 'hr') {
+        assert.equal(ord.contact_info, '[REDACTED: HR Privacy Policy]')
+      }
+    }
+  })
+
+  await t.test('2.3: Denied roles (technical, engineer, inventory_staff) receive NULL summary and are blocked from follow-up RPCs', async () => {
+    for (const role of deniedRoles) {
       await assert.rejects(
         () =>
           sim.recordOrderPaymentFollowup({
@@ -391,56 +361,19 @@ test('Suite 2: Exact 7-Role RBAC Verification (View vs Create + Row Visibility +
           }),
         /42501/
       )
-    }
-  })
-
-  await t.test('2.3: All 7 roles receive overdue/reminder summary & chronological history strictly for authorized orders', () => {
-    const nowDec5 = new Date('2026-12-05T06:00:00.000Z') // Dec 5 11:30 IST
-
-    for (const role of allSevenRoles) {
-      const actorId = `u-${role}`
-      const history = sim.getFollowups({ actorId, actorRole: role, orderId: 'ord-eng-assigned', referenceNow: nowDec5 })
-      assert.equal(history.length, 3, `${role} sees complete chronological history`)
-      assert.equal(history[0].promised_amount, 5000)
-      assert.equal(history[0].promised_date, '2026-12-03')
-
-      if (role === 'inventory_staff') {
-        assert.equal(history[0].balance_at_entry, null, 'inventory_staff balance_at_entry masked')
-      } else {
-        assert.equal(history[0].balance_at_entry, 15000)
-      }
-
-      const orders = sim.getAdminOrders({ actorId, actorRole: role, referenceNow: nowDec5 })
-      const visibleOrd = orders.find((o) => o.id === 'ord-eng-assigned')
-      assert.ok(visibleOrd, `${role} sees ord-eng-assigned`)
-      assert.ok(visibleOrd.payment_followup_summary !== null, `${role} receives non-NULL payment_followup_summary`)
-      assert.equal(visibleOrd.payment_followup_summary.is_promise_overdue, true, `${role} sees overdue indicator`)
-      assert.equal(visibleOrd.payment_followup_summary.is_followup_due_today, true, `${role} sees due-today red dot`)
-      assert.equal(visibleOrd.payment_followup_summary.latest_promised_amount, 5000)
-
-      if (role === 'hr') {
-        assert.equal(visibleOrd.contact_info, '[REDACTED: HR Privacy Policy]')
-      }
-      if (role === 'inventory_staff') {
-        assert.equal(visibleOrd.total_amount, null, 'inventory_staff total_amount remains NULL')
-        assert.equal(visibleOrd.paid_amount, null, 'inventory_staff paid_amount remains NULL')
-        assert.equal(visibleOrd.payment_followup_summary.outstanding_balance, null, 'inventory_staff balance remains NULL')
+      assert.throws(
+        () => sim.getFollowups({ actorId: `u-${role}`, actorRole: role, orderId: 'ord-eng-assigned' }),
+        /42501/
+      )
+      const orders = sim.getAdminOrders({ actorId: `u-${role}`, actorRole: role })
+      for (const ord of orders) {
+        assert.equal(ord.payment_followup_summary, null, `${role} must receive NULL payment_followup_summary`)
       }
     }
-
-    // Engineer blocked from peer-assigned order; inventory_staff blocked from cancelled order
-    assert.throws(
-      () => sim.getFollowups({ actorId: 'u-engineer', actorRole: 'engineer', orderId: 'ord-peer-only' }),
-      /42501/
-    )
-    assert.throws(
-      () => sim.getFollowups({ actorId: 'u-inventory_staff', actorRole: 'inventory_staff', orderId: 'ord-cancelled' }),
-      /42501/
-    )
   })
 })
 
-test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', async (t) => {
+test('Suite 3: Promise-Status Correctness, Relative Due Pills & IST Midnight Checks', async (t) => {
   await t.test('3.1: Partial installment paid on time clears overdue while overall order balance remains unpaid', async () => {
     const sim = createFollowupSimulator()
     sim.seedOrder({
@@ -452,7 +385,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       is_removed: false
     })
 
-    // Dec 1: Customer promises Rs 10,000 first installment on Dec 3 (while total balance is Rs 30,000)
     await sim.recordOrderPaymentFollowup({
       actorId: 'u-account',
       actorRole: 'account',
@@ -465,7 +397,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       createdAt: '2026-12-01T10:00:00.000Z'
     })
 
-    // Dec 2: Customer actually pays Rs 10,000 (overall balance still Rs 20,000 unpaid!)
     sim.seedPayment({
       id: 'pay-1',
       order_id: 'ord-partial-installment',
@@ -473,19 +404,17 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       received_at: '2026-12-02T14:00:00.000Z'
     })
 
-    // Check on Dec 4 IST: Installment is FULFILLED (must NOT stay overdue or red-dot!)
     const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
     const [orderView] = sim.getAdminOrders({ actorId: 'u-admin', actorRole: 'admin', referenceNow: nowDec4 })
     assert.equal(orderView.payment_followup_summary.outstanding_balance, 20000)
     assert.equal(orderView.payment_followup_summary.is_latest_promise_fulfilled, true)
-    assert.equal(orderView.payment_followup_summary.is_promise_overdue, false, 'Fulfilled installment must NOT stay overdue')
+    assert.equal(orderView.payment_followup_summary.is_promise_overdue, false)
     assert.equal(orderView.payment_followup_summary.is_followup_due_today, false)
 
     const hist = sim.getFollowups({ actorId: 'u-admin', actorRole: 'admin', orderId: 'ord-partial-installment', referenceNow: nowDec4 })
     assert.equal(hist[0].promise_status, 'fulfilled')
     assert.equal(hist[0].promise_paid_amount, 10000)
 
-    // Subsequent promise for the remaining Rs 20,000 is treated as a fresh installment promise, NOT an extension
     const nextInst = await sim.recordOrderPaymentFollowup({
       actorId: 'u-hr',
       actorRole: 'hr',
@@ -506,8 +435,8 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
     sim.seedOrder({ id: 'ord-short-pay', status: 'processing', total_amount: 30000, paid_amount: 0, is_in_bin: false, is_removed: false })
 
     await sim.recordOrderPaymentFollowup({
-      actorId: 'u-account',
-      actorRole: 'account',
+      actorId: 'u-admin',
+      actorRole: 'admin',
       orderId: 'ord-short-pay',
       entryKind: 'initial_promise',
       promisedAmount: 10000,
@@ -517,7 +446,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       createdAt: '2026-12-01T10:00:00.000Z'
     })
 
-    // Paid only Rs 4,000 out of Rs 10,000 promised
     sim.seedPayment({ id: 'pay-short', order_id: 'ord-short-pay', amount_received: 4000, received_at: '2026-12-02T12:00:00.000Z' })
 
     const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
@@ -532,7 +460,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
     const sim = createFollowupSimulator()
     sim.seedOrder({ id: 'ord-eventually-paid', status: 'completed', total_amount: 10000, paid_amount: 0, is_in_bin: false, is_removed: false })
 
-    // P1: Promised Rs 10,000 on Dec 3 (missed — 0 paid before Dec 5)
     await sim.recordOrderPaymentFollowup({
       actorId: 'u-account',
       actorRole: 'account',
@@ -545,7 +472,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       createdAt: '2026-12-01T10:00:00.000Z'
     })
 
-    // P2: Extension granted on Dec 5 to Dec 8
     await sim.recordOrderPaymentFollowup({
       actorId: 'u-hr',
       actorRole: 'hr',
@@ -558,7 +484,6 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
       createdAt: '2026-12-05T10:00:00.000Z'
     })
 
-    // Payment received on Dec 7 (order is now completely paid: paid_amount == total_amount)
     sim.seedPayment({ id: 'pay-final', order_id: 'ord-eventually-paid', amount_received: 10000, received_at: '2026-12-07T15:00:00.000Z' })
 
     const nowDec7 = new Date('2026-12-07T16:00:00.000Z')
@@ -568,44 +493,46 @@ test('Suite 3: Promise-Status Correctness & Installment Fulfillment Windows', as
     assert.equal(orderView.payment_followup_summary.is_followup_due_today, false)
 
     const hist = sim.getFollowups({ actorId: 'u-admin', actorRole: 'admin', orderId: 'ord-eventually-paid', referenceNow: nowDec7 })
-    assert.equal(hist[0].promise_status, 'missed', 'Missed promise MUST stay missed even after eventual full payment')
+    assert.equal(hist[0].promise_status, 'missed')
     assert.equal(hist[0].promise_paid_amount, 0)
-    assert.equal(hist[1].promise_status, 'fulfilled', 'Extension promise that received payment MUST be fulfilled')
+    assert.equal(hist[1].promise_status, 'fulfilled')
     assert.equal(hist[1].promise_paid_amount, 10000)
   })
 
-  await t.test('3.4: Inventory staff masked projection preserves red-dot and overdue badges cleanly without exposing balances', () => {
-    const maskedOrder = {
-      id: 'ord-inv-masked',
-      status: 'processing',
-      total_amount: null,
-      paid_amount: null,
-      is_in_bin: false,
-      is_removed: false,
-      payment_followup_summary: {
-        outstanding_balance: null,
-        latest_promised_amount: 7500,
-        latest_promised_date: '2026-12-02',
-        next_followup_date: '2026-12-04',
-        is_followup_due_today: true,
-        is_promise_overdue: true,
-        has_open_unfulfilled_promise: true,
-        followup_count: 1,
-        extension_count: 0
-      }
-    }
-
-    const summary = computePaymentFollowupSummary(maskedOrder, null, new Date('2026-12-04T06:00:00.000Z'))
-    assert.equal(summary.outstanding_balance, null)
-    assert.equal(summary.is_followup_due_today, true, 'inventory_staff sees red dot')
-    assert.equal(summary.is_promise_overdue, true, 'inventory_staff sees overdue alert')
-    assert.equal(summary.latest_promised_amount, 7500)
-  })
-
-  await t.test('3.5: IST boundary conversions around UTC midnight', () => {
+  await t.test('3.4: Clean Orders list status pills (Overdue Nd ago, Follow-up Today, Due in Nd, Installment Paid)', () => {
+    const nowDec4 = new Date('2026-12-04T06:00:00.000Z')
     assert.equal(getIstDateString('2026-12-03T18:29:59.000Z'), '2026-12-03')
     assert.equal(getIstDateString('2026-12-03T18:30:01.000Z'), '2026-12-04')
     assert.equal(formatIstCalendarDate('2026-12-04'), '04 Dec 2026')
+    assert.equal(getIstDaysDifference('2026-12-08', nowDec4), 4)
+    assert.equal(getIstDaysDifference('2026-12-02', nowDec4), -2)
+
+    const overduePill = getFollowupListPillInfo(
+      { is_eligible: true, is_promise_overdue: true, latest_promised_date: '2026-12-02' },
+      nowDec4
+    )
+    assert.equal(overduePill.variant, 'overdue')
+    assert.match(overduePill.text, /^Overdue \(2d ago\) • 02 Dec 2026$/)
+
+    const todayPill = getFollowupListPillInfo(
+      { is_eligible: true, is_promise_overdue: false, is_followup_due_today: true, latest_promised_date: '2026-12-04' },
+      nowDec4
+    )
+    assert.equal(todayPill.variant, 'due_today')
+    assert.match(todayPill.text, /^Follow-up Today • Due 04 Dec 2026$/)
+
+    const upcomingPill = getFollowupListPillInfo(
+      {
+        is_eligible: true,
+        is_promise_overdue: false,
+        is_followup_due_today: false,
+        is_latest_promise_fulfilled: false,
+        latest_promised_date: '2026-12-08'
+      },
+      nowDec4
+    )
+    assert.equal(upcomingPill.variant, 'upcoming')
+    assert.match(upcomingPill.text, /^Due in 4 days • 08 Dec 2026$/)
   })
 })
 
@@ -624,13 +551,13 @@ test('Suite 4: Concurrency Serialization & Validation Guards', async () => {
       callNotes: 'Superadmin logged promise'
     }),
     sim.recordOrderPaymentFollowup({
-      actorId: 'u-account',
-      actorRole: 'account',
+      actorId: 'u-admin',
+      actorRole: 'admin',
       orderId: 'ord-conc-1',
       entryKind: 'promise_extension',
       promisedAmount: 10000,
       promisedDate: '2026-12-08',
-      callNotes: 'Accountant logged extension'
+      callNotes: 'Admin scheduled extension'
     }),
     sim.recordOrderPaymentFollowup({
       actorId: 'u-hr',
@@ -638,7 +565,7 @@ test('Suite 4: Concurrency Serialization & Validation Guards', async () => {
       orderId: 'ord-conc-1',
       entryKind: 'followup_call',
       nextFollowupDate: '2026-12-07',
-      callNotes: 'HR logged callback reminder'
+      callNotes: 'HR scheduled callback reminder'
     })
   ])
 
@@ -647,28 +574,23 @@ test('Suite 4: Concurrency Serialization & Validation Guards', async () => {
   assert.equal(sim.orders.get('ord-conc-1').paid_amount, 5000, 'paid_amount untouched')
 })
 
-test('Suite 5: Frontend Provider & UI Separation (View vs Create) Verification', async (t) => {
-  await t.test('5.1: AdminDataProvider uses canCreatePaymentFollowups for writes and canViewPaymentFollowups for reads', () => {
+test('Suite 5: Frontend UI & Provider Clarity Rules (No Toggle, Open-Order Scheduling, Strict 4 Roles)', async (t) => {
+  await t.test('5.1: AdminDataProvider guards follow-up APIs and leaves actual-payment flow untouched', () => {
     assert.match(dataProviderSrc, /if \(!canCreatePaymentFollowups\(adminUser\?\.role\)\)/)
     assert.match(dataProviderSrc, /if \(canViewPaymentFollowups\(adminUser\?\.role\)\)/)
-    assert.match(dataProviderSrc, /canViewPaymentFollowups:\s*canViewPaymentFollowups\(adminUser\?\.role\)/)
-    assert.match(dataProviderSrc, /canCreatePaymentFollowups:\s*canCreatePaymentFollowups\(adminUser\?\.role\)/)
-    // Actual payment recording workflow unchanged
     assert.match(
       dataProviderSrc,
       /const recordOrderPayment = useCallback[\s\S]*\['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'\]\.includes\(role\)/
     )
   })
 
-  await t.test('5.2: AdminOrdersPage allows all 7 roles to view tracker/timeline and restricts create button/modal to Superadmin, HR & Accounts', () => {
-    assert.match(ordersPageSrc, /canViewFollowups = canViewPaymentFollowups\(adminUser\?\.role\)/)
-    assert.match(ordersPageSrc, /canCreateFollowups = canCreatePaymentFollowups\(adminUser\?\.role\)/)
-    assert.match(ordersPageSrc, /\{canViewFollowups && \(\(\) => \{/)
-    assert.match(ordersPageSrc, /\{canViewFollowups && \(/)
-    assert.doesNotMatch(ordersPageSrc, /!isInventoryStaff && canView/)
-    assert.match(ordersPageSrc, /order-followup-readonly-notice/)
-    assert.match(ordersPageSrc, /\{canCreateFollowups && followupModal\.isOpen/)
-    // Actual Add Payment button workflow unchanged
+  await t.test('5.2: AdminOrdersPage provides Schedule Follow-up / Log Promise without ON/OFF toggles', () => {
+    assert.match(ordersPageSrc, /Schedule Follow-up \/ Log Promise/)
+    assert.match(ordersPageSrc, /Schedule Follow-up \/ Extend Promise/)
+    assert.match(ordersPageSrc, /getFollowupListPillInfo/)
+    assert.match(ordersPageSrc, /order-followup-due-dot/)
+    assert.match(ordersPageSrc, /order-promise-overdue-badge/)
+    assert.doesNotMatch(ordersPageSrc, /Enable Follow-up/i, 'Must NOT add an ON/OFF follow-up toggle')
     assert.match(
       ordersPageSrc,
       /const isOrderEditor = \['superadmin', 'hr', 'account', 'accountant', 'technical'\]\.includes\(userRole\)/

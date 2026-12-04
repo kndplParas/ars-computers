@@ -27,6 +27,7 @@ import {
   computePaymentFollowupSummary,
   evaluateFollowupPromises,
   formatIstCalendarDate,
+  getFollowupListPillInfo,
   getIstDateString,
   PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS,
   PROMISE_STATUS_LABELS,
@@ -1365,6 +1366,10 @@ export default function AdminOrdersPage() {
                   filteredOrders.map((o) => {
                     const dateParts = formatDateTimeParts(o.created_at)
                     const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
+                    const followupPill = canViewFollowups ? getFollowupListPillInfo(followupSummary) : null
+                    const showReminderDot = Boolean(
+                      canViewFollowups && (followupSummary?.is_followup_due_today || followupSummary?.is_promise_overdue)
+                    )
                     return (
                       <tr
                         key={o.id}
@@ -1373,11 +1378,19 @@ export default function AdminOrdersPage() {
                       >
                         <td style={{ padding: '12px 14px', fontWeight: 600, color: '#0284c7' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                            {canViewFollowups && followupSummary?.is_followup_due_today && (
+                            {showReminderDot && (
                               <span
                                 className="order-followup-due-dot"
-                                title="Payment follow-up required today (IST)"
-                                aria-label="Payment follow-up required today"
+                                title={
+                                  followupSummary?.is_promise_overdue
+                                    ? 'Payment promise overdue (IST)'
+                                    : 'Payment follow-up required today (IST)'
+                                }
+                                aria-label={
+                                  followupSummary?.is_promise_overdue
+                                    ? 'Payment promise overdue'
+                                    : 'Payment follow-up required today'
+                                }
                                 style={{
                                   width: '9px',
                                   height: '9px',
@@ -1426,61 +1439,45 @@ export default function AdminOrdersPage() {
                           >
                             {o.payment_status === 'paid' ? 'RECEIVED' : (o.payment_status || 'pending').toUpperCase()}
                           </span>
-                          {canViewFollowups && followupSummary?.is_promise_overdue && (
-                            <span
-                              className="order-promise-overdue-badge"
-                              style={{
-                                display: 'block',
-                                marginTop: '4px',
-                                fontSize: '10px',
-                                background: '#fee2e2',
-                                color: '#991b1b',
-                                border: '1px solid #fca5a5',
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                fontWeight: 700
-                              }}
-                              title={`Promised date (${formatIstCalendarDate(followupSummary.latest_promised_date)}) passed without full payment`}
-                            >
-                              OVERDUE • {formatIstCalendarDate(followupSummary.latest_promised_date)}
-                            </span>
-                          )}
-                          {canViewFollowups && !followupSummary?.is_promise_overdue && followupSummary?.is_followup_due_today && (
-                            <span
-                              style={{
-                                display: 'block',
-                                marginTop: '4px',
-                                fontSize: '10px',
-                                background: '#fff1f2',
-                                color: '#be123c',
-                                border: '1px solid #fecdd3',
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                fontWeight: 700
-                              }}
-                            >
-                              Follow-up Today
-                            </span>
-                          )}
-                          {canViewFollowups &&
-                            !followupSummary?.is_promise_overdue &&
-                            !followupSummary?.is_followup_due_today &&
-                            followupSummary?.is_eligible &&
-                            followupSummary?.latest_promised_date && (
+                          {followupPill && (
+                            <div>
                               <span
+                                className={
+                                  followupPill.variant === 'overdue'
+                                    ? 'order-promise-overdue-badge'
+                                    : `order-followup-pill-${followupPill.variant}`
+                                }
                                 style={{
-                                  display: 'block',
-                                  marginTop: '3px',
-                                  fontSize: '10px',
-                                  color: '#475569',
-                                  fontWeight: 500
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '5px',
+                                  marginTop: '4px',
+                                  fontSize: '10.5px',
+                                  background: followupPill.bg,
+                                  color: followupPill.color,
+                                  border: followupPill.border,
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontWeight: 700,
+                                  whiteSpace: 'nowrap'
                                 }}
+                                title={followupPill.text}
                               >
-                                {followupSummary?.is_latest_promise_fulfilled
-                                  ? `✓ Installment Paid (${formatIstCalendarDate(followupSummary.latest_promised_date)})`
-                                  : `Promised: ${formatIstCalendarDate(followupSummary.latest_promised_date)}`}
+                                <span
+                                  aria-hidden="true"
+                                  style={{
+                                    width: '6px',
+                                    height: '6px',
+                                    borderRadius: '50%',
+                                    background: followupPill.dotColor,
+                                    flexShrink: 0,
+                                    display: 'inline-block'
+                                  }}
+                                />
+                                <span>{followupPill.text}</span>
                               </span>
-                            )}
+                            </div>
+                          )}
                         </td>
                         <td style={{ padding: '12px 14px', textAlign: 'center' }}>
                           <span
@@ -1564,16 +1561,28 @@ export default function AdminOrdersPage() {
               filteredOrders.map((o) => {
                 const dateParts = formatDateTimeParts(o.created_at)
                 const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
+                const followupPill = canViewFollowups ? getFollowupListPillInfo(followupSummary) : null
+                const showReminderDot = Boolean(
+                  canViewFollowups && (followupSummary?.is_followup_due_today || followupSummary?.is_promise_overdue)
+                )
                 return (
                   <div key={o.id} className="admin-order-card-mobile" onClick={() => setSelectedOrder(o)}>
                     <div className="admin-order-card-mobile-top">
                       <div>
                         <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0284c7', display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                          {canViewFollowups && followupSummary?.is_followup_due_today && (
+                          {showReminderDot && (
                             <span
                               className="order-followup-due-dot"
-                              title="Payment follow-up required today (IST)"
-                              aria-label="Payment follow-up required today"
+                              title={
+                                followupSummary?.is_promise_overdue
+                                  ? 'Payment promise overdue (IST)'
+                                  : 'Payment follow-up required today (IST)'
+                              }
+                              aria-label={
+                                followupSummary?.is_promise_overdue
+                                  ? 'Payment promise overdue'
+                                  : 'Payment follow-up required today'
+                              }
                               style={{
                                 width: '9px',
                                 height: '9px',
@@ -1645,64 +1654,42 @@ export default function AdminOrdersPage() {
                       </span>
                     </div>
 
-                    {canViewFollowups &&
-                      (followupSummary?.is_followup_due_today ||
-                        followupSummary?.is_promise_overdue ||
-                        (followupSummary?.is_eligible && followupSummary?.latest_promised_date)) && (
-                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
-                          {followupSummary?.is_promise_overdue && (
-                            <span
-                              className="order-promise-overdue-badge"
-                              style={{
-                                fontSize: '11px',
-                                background: '#fee2e2',
-                                color: '#991b1b',
-                                border: '1px solid #fca5a5',
-                                padding: '2px 8px',
-                                borderRadius: '999px',
-                                fontWeight: 700
-                              }}
-                            >
-                              ⚠️ OVERDUE • Promised {formatIstCalendarDate(followupSummary.latest_promised_date)}
-                            </span>
-                          )}
-                          {followupSummary?.is_followup_due_today && (
-                            <span
-                              style={{
-                                fontSize: '11px',
-                                background: '#fff1f2',
-                                color: '#be123c',
-                                border: '1px solid #fecdd3',
-                                padding: '2px 8px',
-                                borderRadius: '999px',
-                                fontWeight: 700
-                              }}
-                            >
-                              ● Follow-up Today
-                            </span>
-                          )}
-                          {!followupSummary?.is_promise_overdue &&
-                            followupSummary?.is_eligible &&
-                            followupSummary?.latest_promised_date && (
-                              <span
-                                style={{
-                                  fontSize: '11px',
-                                  background: '#f8fafc',
-                                  color: '#475569',
-                                  border: '1px solid #e2e8f0',
-                                  padding: '2px 8px',
-                                  borderRadius: '999px',
-                                  fontWeight: 600
-                                }}
-                              >
-                                Promised: {formatIstCalendarDate(followupSummary.latest_promised_date)}
-                                {followupSummary.latest_promised_amount != null
-                                  ? ` (₹${Number(followupSummary.latest_promised_amount).toFixed(2)})`
-                                  : ''}
-                              </span>
-                            )}
-                        </div>
-                      )}
+                    {canViewFollowups && followupPill && (
+                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '8px' }}>
+                        <span
+                          className={
+                            followupPill.variant === 'overdue'
+                              ? 'order-promise-overdue-badge'
+                              : `order-followup-pill-${followupPill.variant}`
+                          }
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            fontSize: '11px',
+                            background: followupPill.bg,
+                            color: followupPill.color,
+                            border: followupPill.border,
+                            padding: '2px 9px',
+                            borderRadius: '999px',
+                            fontWeight: 700
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{
+                              width: '6px',
+                              height: '6px',
+                              borderRadius: '50%',
+                              background: followupPill.dotColor,
+                              flexShrink: 0,
+                              display: 'inline-block'
+                            }}
+                          />
+                          <span>{followupPill.text}</span>
+                        </span>
+                      </div>
+                    )}
 
                     {/* Mobile Clean View Details Action */}
                     <div style={{ marginTop: '12px', display: 'flex', justifyContent: 'flex-end', gap: '6px' }}>
@@ -2368,7 +2355,7 @@ export default function AdminOrdersPage() {
                     </div>
                   )}
 
-                  {/* Collection & Promise Tracker (Visible to All 7 Roles; Creation Strictly Superadmin, HR & Accounts) */}
+                  {/* Collection & Promise Tracker (Superadmin, Admin, HR & Accounts ONLY) */}
                   {canViewFollowups && (() => {
                     const hasFinancialVisibility =
                       displayOrder.total_amount != null && displayOrder.paid_amount != null
@@ -2469,40 +2456,20 @@ export default function AdminOrdersPage() {
                             )}
                           </div>
 
-                          {canLogFollowup ? (
+                          {canLogFollowup && (
                             <button
                               type="button"
                               id="order-log-followup-btn"
-                              className="btn-outline btn-sm"
+                              className="btn-primary btn-sm"
                               style={{
-                                padding: '6px 12px',
+                                padding: '6px 14px',
                                 fontSize: '12px',
-                                fontWeight: 600,
-                                background: '#ffffff',
-                                color: '#0369a1',
-                                borderColor: '#7dd3fc'
+                                fontWeight: 600
                               }}
                               onClick={() => handleOpenFollowupModal(displayOrder)}
                             >
-                              {hasOpenUnfulfilledPromise ? '📞 Log Follow-up / Extend Promise' : '📞 Log Follow-up / Add Promise'}
+                              {hasOpenUnfulfilledPromise ? '📅 Schedule Follow-up / Extend Promise' : '📅 Schedule Follow-up / Log Promise'}
                             </button>
-                          ) : (
-                            !canCreateFollowups && (
-                              <span
-                                id="order-followup-readonly-notice"
-                                style={{
-                                  fontSize: '11px',
-                                  fontWeight: 600,
-                                  color: '#64748b',
-                                  background: '#ffffff',
-                                  border: '1px solid #cbd5e1',
-                                  padding: '4px 10px',
-                                  borderRadius: '6px'
-                                }}
-                              >
-                                👁️ View-Only (Follow-up Entry: Superadmin, HR &amp; Accounts)
-                              </span>
-                            )
                           )}
                         </div>
 
@@ -2636,7 +2603,7 @@ export default function AdminOrdersPage() {
                     )}
                   </div>
 
-                  {/* Append-Only Payment Follow-up & Promise History Timeline (Visible to All 7 Roles) */}
+                  {/* Append-Only Payment Follow-up & Promise History Timeline (Superadmin, Admin, HR & Accounts ONLY) */}
                   {canViewFollowups && (
                     <div style={{ marginTop: '16px' }} className="order-followup-timeline-section">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
@@ -3689,7 +3656,7 @@ export default function AdminOrdersPage() {
           </div>
         )}
 
-        {/* Record Payment Follow-up & Promise Extension Modal (Superadmin, HR & Accounts ONLY) */}
+        {/* Record Payment Follow-up & Promise Extension Modal (Superadmin, Admin, HR & Accounts ONLY) */}
         {canCreateFollowups && followupModal.isOpen && followupModal.order && (() => {
           const modalOrder = followupModal.order
           const modalBalance = calculateOutstandingBalance(modalOrder)
@@ -3710,7 +3677,7 @@ export default function AdminOrdersPage() {
               >
                 <div className="admin-modal-header">
                   <h3 id="followup-modal-title" className="admin-modal-title">
-                    Payment Follow-up — {modalOrder.order_number || modalOrder.id}
+                    Schedule Payment Follow-up — {modalOrder.order_number || modalOrder.id}
                   </h3>
                   <button
                     type="button"

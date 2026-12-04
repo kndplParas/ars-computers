@@ -3640,7 +3640,7 @@ export function AdminDataProvider({ children }) {
       callNotes = ''
     }) => {
       if (!canCreatePaymentFollowups(adminUser?.role)) {
-        throw new Error('Access denied: Creating payment follow-ups or extensions is restricted to Superadmin, HR, and Accounts.')
+        throw new Error('Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.')
       }
 
       const cleanNotes = String(callNotes || '').trim()

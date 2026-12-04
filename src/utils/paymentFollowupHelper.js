@@ -8,20 +8,11 @@
  * ============================================================================
  */
 
-export const PAYMENT_FOLLOWUP_VIEW_ROLES = [
-  'superadmin',
-  'admin',
-  'hr',
-  'account',
-  'technical',
-  'engineer',
-  'inventory_staff'
-]
+export const PAYMENT_FOLLOWUP_ALLOWED_ROLES = ['superadmin', 'admin', 'hr', 'account']
 
-export const PAYMENT_FOLLOWUP_CREATE_ROLES = ['superadmin', 'hr', 'account']
+export const PAYMENT_FOLLOWUP_VIEW_ROLES = PAYMENT_FOLLOWUP_ALLOWED_ROLES
 
-// Backwards-compatible alias for view checks
-export const PAYMENT_FOLLOWUP_ALLOWED_ROLES = PAYMENT_FOLLOWUP_VIEW_ROLES
+export const PAYMENT_FOLLOWUP_CREATE_ROLES = PAYMENT_FOLLOWUP_ALLOWED_ROLES
 
 export const PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS = {
   initial_promise: 'Initial Promise',
@@ -53,9 +44,8 @@ export const CUSTOMER_RESPONSE_PRESETS = [
 ]
 
 /**
- * View capability: ALL 7 active staff roles may view follow-up reminders,
- * active promise details, and chronological follow-up history on orders they
- * are already authorized to see.
+ * View capability: strictly superadmin, admin, hr, and canonical account role.
+ * Technical, engineer, and inventory_staff have NO access.
  */
 export function canViewPaymentFollowups(role) {
   const normalized = String(role || '').trim().toLowerCase()
@@ -63,8 +53,7 @@ export function canViewPaymentFollowups(role) {
 }
 
 /**
- * Create capability: STRICTLY superadmin, hr, and canonical account role.
- * Admin, technical, engineer, and inventory_staff are view-only.
+ * Create/schedule capability: strictly superadmin, admin, hr, and canonical account role.
  */
 export function canCreatePaymentFollowups(role) {
   const normalized = String(role || '').trim().toLowerCase()
@@ -117,6 +106,89 @@ export function formatIstCalendarDate(dateStr) {
     month: 'short',
     year: 'numeric'
   }).format(utcDate)
+}
+
+/**
+ * Compute integer calendar day difference (targetDate - referenceIstToday)
+ * strictly in Asia/Kolkata calendar days. Negative => past due, 0 => today, positive => days ahead.
+ */
+export function getIstDaysDifference(targetDateStr, referenceNow = new Date()) {
+  const target = getIstDateString(targetDateStr)
+  const today = getIstDateString(referenceNow)
+  if (!target || !today) return null
+
+  const [ty, tm, td] = target.split('-').map(Number)
+  const [cy, cm, cd] = today.split('-').map(Number)
+  if (!ty || !tm || !td || !cy || !cm || !cd) return null
+
+  return Math.round((Date.UTC(ty, tm - 1, td) - Date.UTC(cy, cm - 1, cd)) / 86400000)
+}
+
+/**
+ * Build a clean, concise Orders-list status pill descriptor (no ON/OFF toggle needed).
+ */
+export function getFollowupListPillInfo(summary, referenceNow = new Date()) {
+  if (!summary || !summary.is_eligible) return null
+
+  if (summary.is_promise_overdue && summary.latest_promised_date) {
+    const diff = getIstDaysDifference(summary.latest_promised_date, referenceNow)
+    const daysAgo = diff != null && diff < 0 ? Math.abs(diff) : 1
+    const dateLabel = formatIstCalendarDate(summary.latest_promised_date)
+    return {
+      variant: 'overdue',
+      dotColor: '#dc2626',
+      bg: '#fee2e2',
+      color: '#991b1b',
+      border: '1px solid #fca5a5',
+      text: `Overdue (${daysAgo}d ago) • ${dateLabel}`
+    }
+  }
+
+  if (summary.is_followup_due_today) {
+    const promisedLabel = summary.latest_promised_date
+      ? ` • Due ${formatIstCalendarDate(summary.latest_promised_date)}`
+      : ''
+    return {
+      variant: 'due_today',
+      dotColor: '#dc2626',
+      bg: '#fff1f2',
+      color: '#be123c',
+      border: '1px solid #fecdd3',
+      text: `Follow-up Today${promisedLabel}`
+    }
+  }
+
+  // Upcoming promise or scheduled next follow-up in future IST days
+  const upcomingCandidates = [summary.latest_promised_date, summary.next_followup_date]
+    .map((d) => ({ date: d, diff: getIstDaysDifference(d, referenceNow) }))
+    .filter((x) => x.date && x.diff != null && x.diff > 0)
+    .sort((a, b) => a.diff - b.diff)
+
+  if (upcomingCandidates.length > 0 && !summary.is_latest_promise_fulfilled) {
+    const nextDue = upcomingCandidates[0]
+    const dayText = nextDue.diff === 1 ? 'Due tomorrow' : `Due in ${nextDue.diff} days`
+    return {
+      variant: 'upcoming',
+      dotColor: '#0284c7',
+      bg: '#e0f2fe',
+      color: '#0369a1',
+      border: '1px solid #bae6fd',
+      text: `${dayText} • ${formatIstCalendarDate(nextDue.date)}`
+    }
+  }
+
+  if (summary.is_latest_promise_fulfilled && summary.latest_promised_date) {
+    return {
+      variant: 'fulfilled',
+      dotColor: '#16a34a',
+      bg: '#dcfce7',
+      color: '#166534',
+      border: '1px solid #bbf7d0',
+      text: `Installment Paid • ${formatIstCalendarDate(summary.latest_promised_date)}`
+    }
+  }
+
+  return null
 }
 
 /**
