@@ -1,0 +1,280 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatDateTimeParts } from '../../utils/excelReportGenerator.js'
+
+/**
+ * ============================================================================
+ * ARS Computers — Order-Level Append-Only Notepad
+ * ============================================================================
+ * A clean, self-contained notes panel for one order.
+ *
+ * Behaviour contract:
+ * - Every Save creates a NEW permanent entry (never edits prior entries).
+ * - History is shown oldest → newest (newest at the bottom).
+ * - Server-generated timestamps are displayed in IST.
+ * - Line breaks and exact text are preserved with white-space: pre-wrap.
+ * - Submission is guarded against accidental duplicates while saving.
+ * - Completely separate from Payment Follow-up / Promise history.
+ * ============================================================================
+ */
+export default function OrderNotepadModal({ order, entries, onClose, onSave, canWrite = true }) {
+  const [noteText, setNoteText] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
+  const [message, setMessage] = useState(null)
+  const tokenRef = useRef(null)
+  const listEndRef = useRef(null)
+  const isLoadingHistory = entries == null
+
+  const sortedEntries = useMemo(() => {
+    if (!Array.isArray(entries)) return []
+    return [...entries].sort((a, b) => {
+      const seqA = Number(a.sequence_no) || 0
+      const seqB = Number(b.sequence_no) || 0
+      if (seqA !== seqB) return seqA - seqB
+      return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+    })
+  }, [entries])
+
+  const entryCount = sortedEntries.length
+
+  // Keep the newest entry visible at the bottom when history loads or grows.
+  useEffect(() => {
+    if (listEndRef.current?.scrollIntoView) {
+      listEndRef.current.scrollIntoView({ block: 'end' })
+    }
+  }, [entryCount])
+
+  // Escape closes the panel unless a save is in flight.
+  useEffect(() => {
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape' && !isSaving) onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [isSaving, onClose])
+
+  const handleTextChange = (event) => {
+    setNoteText(event.target.value)
+    // A changed draft is a new note: never reuse a prior idempotency token.
+    tokenRef.current = null
+    if (message?.type === 'error') setMessage(null)
+  }
+
+  const handleSubmit = async (event) => {
+    event.preventDefault()
+    if (isSaving || !canWrite) return
+
+    if (noteText.trim().length === 0) {
+      setMessage({ type: 'error', text: 'Please enter a note before saving.' })
+      return
+    }
+
+    // One token per distinct save attempt. Retrying the same failed attempt is
+    // idempotent; editing the draft clears the token and starts a new attempt.
+    if (!tokenRef.current && typeof crypto !== 'undefined' && crypto.randomUUID) {
+      tokenRef.current = crypto.randomUUID()
+    }
+
+    setIsSaving(true)
+    setMessage(null)
+    try {
+      await onSave(noteText, tokenRef.current)
+      tokenRef.current = null
+      setNoteText('')
+      setMessage({ type: 'success', text: 'Note saved permanently.' })
+    } catch (err) {
+      setMessage({
+        type: 'error',
+        text: err?.message || 'Failed to save note. Please try again.'
+      })
+    } finally {
+      setIsSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="admin-modal-backdrop"
+      onClick={() => !isSaving && onClose()}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="order-notepad-title"
+      style={{ zIndex: 1230 }}
+    >
+      <div
+        className="admin-modal-dialog"
+        onClick={(event) => event.stopPropagation()}
+        style={{
+          maxWidth: '620px',
+          width: 'min(620px, calc(100vw - 24px))',
+          maxHeight: 'min(90vh, calc(100dvh - 24px))',
+          display: 'flex',
+          flexDirection: 'column',
+          overflow: 'hidden'
+        }}
+      >
+        <div className="admin-modal-header" style={{ flexShrink: 0 }}>
+          <div>
+            <h3 id="order-notepad-title" className="admin-modal-title" style={{ margin: 0 }}>
+              📝 Order Notepad — {order?.order_number || order?.id || 'Order'}
+            </h3>
+            <span style={{ fontSize: '11.5px', color: '#64748b', display: 'block', marginTop: '3px' }}>
+              Permanent append-only notes • Oldest first, newest at the bottom • Times in IST
+            </span>
+          </div>
+          <button
+            type="button"
+            className="modal-close-btn"
+            onClick={onClose}
+            disabled={isSaving}
+            aria-label="Close order notepad"
+          >
+            ✕
+          </button>
+        </div>
+
+        <div
+          className="admin-modal-body"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+            padding: '16px 20px',
+            overflowY: 'auto',
+            flex: 1,
+            minHeight: 0
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <strong style={{ fontSize: '13px', color: '#0f172a' }}>
+              Note History ({entryCount})
+            </strong>
+            <span style={{ fontSize: '11px', color: '#64748b' }}>
+              Saved notes cannot be edited or deleted.
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            {isLoadingHistory ? (
+              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
+                Loading note history…
+              </div>
+            ) : entryCount === 0 ? (
+              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
+                No notes recorded for this order yet.
+              </div>
+            ) : (
+              sortedEntries.map((entry, index) => {
+                const ts = formatDateTimeParts(entry.created_at)
+                return (
+                  <div
+                    key={entry.id || `${entry.sequence_no}-${index}`}
+                    style={{
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '6px',
+                      padding: '10px 12px',
+                      background: '#ffffff',
+                      fontSize: '12.5px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: '4px',
+                          background: '#eef2ff',
+                          color: '#3730a3'
+                        }}
+                      >
+                        #{entry.sequence_no || index + 1}
+                      </span>
+                      <span style={{ fontSize: '11px', color: '#64748b' }}>
+                        {ts.date} {ts.time} IST • By <strong>{entry.created_by_name || 'Staff'}</strong>
+                        {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
+                        {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
+                      </span>
+                    </div>
+                    <div style={{ color: '#1e293b', lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                      {entry.note_text}
+                    </div>
+                  </div>
+                )
+              })
+            )}
+            <div ref={listEndRef} />
+          </div>
+
+          {message && (
+            <div
+              role="status"
+              style={{
+                padding: '9px 12px',
+                borderRadius: '6px',
+                fontSize: '12.5px',
+                fontWeight: 600,
+                background: message.type === 'success' ? '#dcfce7' : '#fee2e2',
+                color: message.type === 'success' ? '#166534' : '#991b1b',
+                border: message.type === 'success' ? '1px solid #bbf7d0' : '1px solid #fecaca'
+              }}
+            >
+              {message.type === 'success' ? '✓ ' : '⚠ '}
+              {message.text}
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <label htmlFor="order-notepad-text" style={{ fontSize: '13px', fontWeight: 600, color: '#0f172a' }}>
+              Add a new note
+            </label>
+            <textarea
+              id="order-notepad-text"
+              className="form-textarea"
+              value={noteText}
+              onChange={handleTextChange}
+              placeholder="Type a note for this order. Line breaks are preserved."
+              rows={4}
+              maxLength={10000}
+              disabled={isSaving || !canWrite}
+              style={{
+                width: '100%',
+                resize: 'vertical',
+                minHeight: '92px',
+                padding: '10px 12px',
+                borderRadius: '6px',
+                border: '1px solid #cbd5e1',
+                fontSize: '13px',
+                fontFamily: 'inherit',
+                lineHeight: 1.5,
+                boxSizing: 'border-box'
+              }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                {noteText.length}/10000 characters
+              </span>
+              <div style={{ display: 'flex', gap: '8px' }}>
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={onClose}
+                  disabled={isSaving}
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  className="btn-primary btn-sm"
+                  disabled={isSaving || !canWrite || noteText.trim().length === 0}
+                  style={{ fontWeight: 600 }}
+                >
+                  {isSaving ? 'Saving…' : 'Save Note'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  )
+}

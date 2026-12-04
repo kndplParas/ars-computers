@@ -3883,6 +3883,95 @@ export function AdminDataProvider({ children }) {
     [isLiveDatabase, adminUser, loadAdminOrders, loadFollowupBadgeStatus]
   )
 
+  // 6b. Order-Level Append-Only Notepad
+  const getOrderNotepadEntries = useCallback(
+    async (orderId) => {
+      if (!orderId) return []
+      if (isLiveDatabase) {
+        if (!supabase) return []
+        const { data, error } = await supabase.rpc('get_order_notepad_entries', {
+          p_order_id: orderId
+        })
+        if (error) throw error
+        return Array.isArray(data) ? data : []
+      }
+      const order = demoOrders.find((o) => o.id === orderId)
+      return order?.order_notepad_entries || []
+    },
+    [isLiveDatabase, demoOrders]
+  )
+
+  // Appends one immutable note. Never edits or deletes prior entries.
+  const addOrderNotepadEntry = useCallback(
+    async ({ orderId, noteText, clientToken = null }) => {
+      if (!orderId) throw new Error('Order is required to save a note.')
+      const text = typeof noteText === 'string' ? noteText : String(noteText ?? '')
+      if (text.trim().length === 0) throw new Error('Note cannot be empty.')
+      if (text.length > 10000) throw new Error('Note cannot exceed 10000 characters.')
+
+      const token =
+        clientToken ||
+        (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : null)
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('record_order_notepad_entry', {
+          p_order_id: orderId,
+          p_note_text: text,
+          p_client_token: token
+        })
+        if (error) throw error
+        const entry = data?.entry || data
+        if (!entry || !entry.id) {
+          throw new Error('Note was saved but the server response was invalid.')
+        }
+
+        setLiveOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== orderId) return o
+            const existing = Array.isArray(o.order_notepad_entries) ? o.order_notepad_entries : []
+            if (existing.some((n) => n.id === entry.id)) return o
+            return { ...o, order_notepad_entries: [...existing, entry] }
+          })
+        )
+        return entry
+      }
+
+      // Demo Mode
+      const order = demoOrders.find((o) => o.id === orderId)
+      const existing = Array.isArray(order?.order_notepad_entries) ? order.order_notepad_entries : []
+      const entry = {
+        id:
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `demo-note-${Date.now()}`,
+        order_id: orderId,
+        sequence_no: existing.length + 1,
+        note_text: text,
+        created_by: adminUser?.id || 'demo-staff',
+        created_by_name: adminUser?.full_name || adminUser?.name || 'Staff',
+        created_by_role: adminUser?.role || 'admin',
+        created_by_employee_code: adminUser?.employee_code || null,
+        created_at: new Date().toISOString()
+      }
+      setDemoOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                order_notepad_entries: [
+                  ...(Array.isArray(o.order_notepad_entries) ? o.order_notepad_entries : []),
+                  entry
+                ]
+              }
+            : o
+        )
+      )
+      return entry
+    },
+    [isLiveDatabase, demoOrders, adminUser]
+  )
+
   // 7. Load Specific Order Details (Payments, Follow-ups, Attachments & Shares on demand)
   const loadOrderDetails = useCallback(
     async (orderId) => {
@@ -3920,6 +4009,18 @@ export function AdminDataProvider({ children }) {
           }
         }
 
+        let notepadEntries = []
+        try {
+          const { data: rpcNotes, error: rpcNotesErr } = await supabase.rpc('get_order_notepad_entries', {
+            p_order_id: orderId
+          })
+          if (!rpcNotesErr && Array.isArray(rpcNotes)) {
+            notepadEntries = rpcNotes
+          }
+        } catch {
+          notepadEntries = []
+        }
+
         const [attRes, shareRes] = await Promise.all([
           supabase
             .from('order_attachments')
@@ -3943,6 +4044,7 @@ export function AdminDataProvider({ children }) {
                   ...o,
                   order_payments: payments,
                   order_payment_followups: followups,
+                  order_notepad_entries: notepadEntries,
                   order_attachments: attachments,
                   order_attachment_shares: shares
                 }
@@ -3950,7 +4052,7 @@ export function AdminDataProvider({ children }) {
           )
         )
 
-        return { payments, followups, attachments, shares }
+        return { payments, followups, notepadEntries, attachments, shares }
       }
 
       // Demo Mode
@@ -3958,6 +4060,7 @@ export function AdminDataProvider({ children }) {
       return {
         payments: order?.order_payments || [],
         followups: canViewPaymentFollowups(adminUser?.role) ? (order?.order_payment_followups || []) : [],
+        notepadEntries: order?.order_notepad_entries || [],
         attachments: order?.order_attachments || [],
         shares: order?.order_attachment_shares || []
       }
@@ -4877,6 +4980,8 @@ export function AdminDataProvider({ children }) {
     createOrderAttachmentShare,
     revokeOrderAttachmentShare,
     loadOrderDetails,
+    getOrderNotepadEntries,
+    addOrderNotepadEntry,
 
     // Role Permission Capabilities
     isSuperadmin: adminUser?.role === 'superadmin',

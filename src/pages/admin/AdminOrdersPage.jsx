@@ -20,6 +20,7 @@ import {
 import CustomerEmailModal from '../../components/admin/CustomerEmailModal.jsx'
 import BusinessAnalyticsOverlay from '../../components/admin/BusinessAnalyticsOverlay.jsx'
 import OrderAttachmentPreviewModal from '../../components/admin/OrderAttachmentPreviewModal.jsx'
+import OrderNotepadModal from '../../components/admin/OrderNotepadModal.jsx'
 import {
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
@@ -85,6 +86,7 @@ export default function AdminOrdersPage() {
     createOrderAttachmentShare,
     revokeOrderAttachmentShare,
     loadOrderDetails,
+    addOrderNotepadEntry,
     isLoadingOrders,
     ordersError
   } = useAdminData()
@@ -156,6 +158,7 @@ export default function AdminOrdersPage() {
   const [isExportModalOpen, setIsExportModalOpen] = useState(false)
   const [isBusinessAnalyticsOpen, setIsBusinessAnalyticsOpen] = useState(false)
   const [selectedOrder, setSelectedOrder] = useState(null)
+  const [notepadOrderId, setNotepadOrderId] = useState(null)
   const [isCustomerEmailModalOpen, setIsCustomerEmailModalOpen] = useState(false)
   const [copyFeedback, setCopyFeedback] = useState(false)
   const [createdShareInfo, setCreatedShareInfo] = useState(null)
@@ -695,9 +698,33 @@ export default function AdminOrdersPage() {
 
   const handleCloseOrderDetails = () => {
     setSelectedOrder(null)
+    setNotepadOrderId(null)
     setIsCustomerEmailModalOpen(false)
     setCopyFeedback(false)
     setCreatedShareInfo(null)
+  }
+
+  // Order-Level Append-Only Notepad Handlers
+  const handleOpenOrderNotepad = async (order) => {
+    if (!order?.id) return
+    setNotepadOrderId(order.id)
+    // Ensure the freshest complete history is shown (server is source of truth).
+    if (loadOrderDetails) {
+      try {
+        await loadOrderDetails(order.id)
+      } catch {
+        // History will fall back to whatever is already cached; saving still works.
+      }
+    }
+  }
+
+  const handleCloseOrderNotepad = () => {
+    setNotepadOrderId(null)
+  }
+
+  const handleSaveOrderNotepadNote = async (noteText, clientToken) => {
+    if (!notepadOrderId) throw new Error('No order selected.')
+    return addOrderNotepadEntry({ orderId: notepadOrderId, noteText, clientToken })
   }
 
   // Step 5 Attachment Customer Sharing Handlers
@@ -2244,8 +2271,45 @@ export default function AdminOrdersPage() {
                       )}
                     </div>
 
-                    {/* Right: WhatsApp Copy, Send WhatsApp, and Payment Recording */}
+                    {/* Right: Notepad, WhatsApp Copy, Send WhatsApp, and Payment Recording */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      {/* Order-Level Append-Only Notepad (Visible for every role with order access) */}
+                      <button
+                        type="button"
+                        id="order-details-notepad-btn"
+                        className="btn-outline btn-sm order-notepad-action-btn"
+                        onClick={() => handleOpenOrderNotepad(displayOrder)}
+                        title="Open permanent, append-only notes for this order (separate from payment follow-ups)"
+                        style={{
+                          padding: '6px 14px',
+                          fontWeight: 600,
+                          color: '#7c3aed',
+                          borderColor: '#c4b5fd',
+                          background: '#f5f3ff',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          fontSize: '0.84rem'
+                        }}
+                      >
+                        <span>📝</span>
+                        <span>Notepad</span>
+                        {Array.isArray(displayOrder.order_notepad_entries) && displayOrder.order_notepad_entries.length > 0 && (
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              background: '#ede9fe',
+                              color: '#6d28d9',
+                              borderRadius: '999px',
+                              padding: '1px 7px'
+                            }}
+                          >
+                            {displayOrder.order_notepad_entries.length}
+                          </span>
+                        )}
+                      </button>
+
                       {/* WhatsApp Copy (Prominent One-Click Copy) */}
                       <button
                         type="button"
@@ -3918,6 +3982,23 @@ export default function AdminOrdersPage() {
             </div>
           </div>
         )}
+
+        {/* Order-Level Append-Only Notepad Modal (Every role with Order Details access) */}
+        {notepadOrderId && (() => {
+          const notepadOrder =
+            orders.find((o) => o.id === notepadOrderId) ||
+            (selectedOrder && selectedOrder.id === notepadOrderId ? selectedOrder : null)
+          if (!notepadOrder) return null
+          return (
+            <OrderNotepadModal
+              order={notepadOrder}
+              entries={notepadOrder.order_notepad_entries}
+              onClose={handleCloseOrderNotepad}
+              onSave={handleSaveOrderNotepadNote}
+              canWrite
+            />
+          )
+        })()}
 
         {/* Record Payment Follow-up & Promise Extension Modal (Superadmin, Admin, HR & Accounts ONLY) */}
         {canCreateFollowups && followupModal.isOpen && followupModal.order && (() => {
