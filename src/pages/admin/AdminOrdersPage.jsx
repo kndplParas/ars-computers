@@ -2271,45 +2271,8 @@ export default function AdminOrdersPage() {
                       )}
                     </div>
 
-                    {/* Right: Notepad, WhatsApp Copy, Send WhatsApp, and Payment Recording */}
+                    {/* Right: WhatsApp actions, Notepad, and Payment Recording */}
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      {/* Order-Level Append-Only Notepad (Visible for every role with order access) */}
-                      <button
-                        type="button"
-                        id="order-details-notepad-btn"
-                        className="btn-outline btn-sm order-notepad-action-btn"
-                        onClick={() => handleOpenOrderNotepad(displayOrder)}
-                        title="Open permanent, append-only notes for this order (separate from payment follow-ups)"
-                        style={{
-                          padding: '6px 14px',
-                          fontWeight: 600,
-                          color: '#7c3aed',
-                          borderColor: '#c4b5fd',
-                          background: '#f5f3ff',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '6px',
-                          fontSize: '0.84rem'
-                        }}
-                      >
-                        <span>📝</span>
-                        <span>Notepad</span>
-                        {Array.isArray(displayOrder.order_notepad_entries) && displayOrder.order_notepad_entries.length > 0 && (
-                          <span
-                            style={{
-                              fontSize: '10.5px',
-                              fontWeight: 700,
-                              background: '#ede9fe',
-                              color: '#6d28d9',
-                              borderRadius: '999px',
-                              padding: '1px 7px'
-                            }}
-                          >
-                            {displayOrder.order_notepad_entries.length}
-                          </span>
-                        )}
-                      </button>
-
                       {/* WhatsApp Copy (Prominent One-Click Copy) */}
                       <button
                         type="button"
@@ -2360,6 +2323,43 @@ export default function AdminOrdersPage() {
                       >
                         <span>💬</span>
                         <span>WhatsApp Customer</span>
+                      </button>
+
+                      {/* Order-Level Append-Only Notepad — compact, immediately next to the WhatsApp action */}
+                      <button
+                        type="button"
+                        id="order-details-notepad-btn"
+                        className="btn-outline btn-sm order-notepad-action-btn"
+                        onClick={() => handleOpenOrderNotepad(displayOrder)}
+                        title="Open permanent, date-wise, append-only notes for this order (separate from payment follow-ups)"
+                        style={{
+                          padding: '6px 12px',
+                          fontWeight: 600,
+                          color: '#7c3aed',
+                          borderColor: '#c4b5fd',
+                          background: '#f5f3ff',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          fontSize: '0.84rem'
+                        }}
+                      >
+                        <span aria-hidden="true">📝</span>
+                        <span>Notepad</span>
+                        {Array.isArray(displayOrder.order_notepad_entries) && displayOrder.order_notepad_entries.length > 0 && (
+                          <span
+                            style={{
+                              fontSize: '10.5px',
+                              fontWeight: 700,
+                              background: '#ede9fe',
+                              color: '#6d28d9',
+                              borderRadius: '999px',
+                              padding: '1px 7px'
+                            }}
+                          >
+                            {displayOrder.order_notepad_entries.length}
+                          </span>
+                        )}
                       </button>
 
                       {/* Update / Record Payment Action */}
@@ -3993,6 +3993,7 @@ export default function AdminOrdersPage() {
             <OrderNotepadModal
               order={notepadOrder}
               entries={notepadOrder.order_notepad_entries}
+              historyError={notepadOrder.order_notepad_load_error}
               onClose={handleCloseOrderNotepad}
               onSave={handleSaveOrderNotepadNote}
               canWrite

@@ -28,6 +28,34 @@ const EMPTY_FOLLOWUP_BADGE_STATUS = Object.freeze({
 })
 
 const ALL_STAFF_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']
+
+/**
+ * Normalizes Supabase/PostgREST errors for the Order Notepad.
+ * Surfaces the real code/message/details/hint and calls out the specific case
+ * where the migration has not been applied to the target environment.
+ */
+function buildOrderNotepadError(error, action = 'save') {
+  const code = String(error?.code || '').trim()
+  const message = String(error?.message || '').trim()
+  const details = String(error?.details || '').trim()
+  const hint = String(error?.hint || '').trim()
+
+  const missingMigration =
+    code === 'PGRST202' ||
+    /could not find the function public\.(record_order_notepad_entry|get_order_notepad_entries)/i.test(message)
+
+  if (missingMigration) {
+    return new Error(
+      `Order Notepad is not initialized on this environment (missing "${action === 'save' ? 'record_order_notepad_entry' : 'get_order_notepad_entries'}" RPC). Apply the pending Order Notepad migrations (20261204000003_order_notepad.sql and 20261204000004_order_notepad_validation_fix.sql) to this environment.`
+    )
+  }
+
+  const parts = [message || (action === 'save' ? 'Failed to save order note.' : 'Failed to load order note history.')]
+  if (code) parts.push(`(${code})`)
+  if (details) parts.push(details)
+  if (hint) parts.push(`Hint: ${hint}`)
+  return new Error(parts.join(' '))
+}
 const OPERATIONAL_ROLES = ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']
 
 const STORAGE_KEYS = {
@@ -3892,7 +3920,7 @@ export function AdminDataProvider({ children }) {
         const { data, error } = await supabase.rpc('get_order_notepad_entries', {
           p_order_id: orderId
         })
-        if (error) throw error
+        if (error) throw buildOrderNotepadError(error, 'load')
         return Array.isArray(data) ? data : []
       }
       const order = demoOrders.find((o) => o.id === orderId)
@@ -3920,7 +3948,7 @@ export function AdminDataProvider({ children }) {
           p_note_text: text,
           p_client_token: token
         })
-        if (error) throw error
+        if (error) throw buildOrderNotepadError(error, 'save')
         const entry = data?.entry || data
         if (!entry || !entry.id) {
           throw new Error('Note was saved but the server response was invalid.')
@@ -3931,7 +3959,7 @@ export function AdminDataProvider({ children }) {
             if (o.id !== orderId) return o
             const existing = Array.isArray(o.order_notepad_entries) ? o.order_notepad_entries : []
             if (existing.some((n) => n.id === entry.id)) return o
-            return { ...o, order_notepad_entries: [...existing, entry] }
+            return { ...o, order_notepad_entries: [...existing, entry], order_notepad_load_error: null }
           })
         )
         return entry
@@ -4010,15 +4038,18 @@ export function AdminDataProvider({ children }) {
         }
 
         let notepadEntries = []
+        let notepadError = null
         try {
           const { data: rpcNotes, error: rpcNotesErr } = await supabase.rpc('get_order_notepad_entries', {
             p_order_id: orderId
           })
-          if (!rpcNotesErr && Array.isArray(rpcNotes)) {
+          if (rpcNotesErr) {
+            notepadError = buildOrderNotepadError(rpcNotesErr, 'load').message
+          } else if (Array.isArray(rpcNotes)) {
             notepadEntries = rpcNotes
           }
-        } catch {
-          notepadEntries = []
+        } catch (err) {
+          notepadError = err?.message || 'Failed to load order note history.'
         }
 
         const [attRes, shareRes] = await Promise.all([
@@ -4045,6 +4076,7 @@ export function AdminDataProvider({ children }) {
                   order_payments: payments,
                   order_payment_followups: followups,
                   order_notepad_entries: notepadEntries,
+                  order_notepad_load_error: notepadError,
                   order_attachments: attachments,
                   order_attachment_shares: shares
                 }
@@ -4052,7 +4084,7 @@ export function AdminDataProvider({ children }) {
           )
         )
 
-        return { payments, followups, notepadEntries, attachments, shares }
+        return { payments, followups, notepadEntries, notepadError, attachments, shares }
       }
 
       // Demo Mode

@@ -1,22 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatDateTimeParts } from '../../utils/excelReportGenerator.js'
 
+function getIstDateKey(isoString) {
+  return formatDateTimeParts(isoString).date
+}
+
+function getIstTodayKey() {
+  return getIstDateKey(new Date().toISOString())
+}
+
+function formatDateHeading(yyyyMmDd) {
+  if (!yyyyMmDd || yyyyMmDd === '—') return 'Unknown date'
+  const [y, m, d] = yyyyMmDd.split('-').map(Number)
+  if (!y || !m || !d) return yyyyMmDd
+  const dt = new Date(Date.UTC(y, m - 1, d, 12, 0, 0))
+  return new Intl.DateTimeFormat('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC'
+  }).format(dt)
+}
+
 /**
- * ============================================================================
- * ARS Computers — Order-Level Append-Only Notepad
- * ============================================================================
- * A clean, self-contained notes panel for one order.
- *
- * Behaviour contract:
- * - Every Save creates a NEW permanent entry (never edits prior entries).
- * - History is shown oldest → newest (newest at the bottom).
- * - Server-generated timestamps are displayed in IST.
- * - Line breaks and exact text are preserved with white-space: pre-wrap.
- * - Submission is guarded against accidental duplicates while saving.
- * - Completely separate from Payment Follow-up / Promise history.
- * ============================================================================
+ * ARS Computers — Order-wise Date-wise Notepad
+ * - Chronological timeline grouped by IST date (oldest day first, newest day last).
+ * - Each save creates a NEW immutable addition with server timestamp; prior additions are never overwritten/deleted.
+ * - Same-day saves appear as additional timestamped entries under the same date section.
+ * - Separate from payment follow-ups/promises/activities.
  */
-export default function OrderNotepadModal({ order, entries, onClose, onSave, canWrite = true }) {
+export default function OrderNotepadModal({ order, entries, onClose, onSave, canWrite = true, historyError = null }) {
   const [noteText, setNoteText] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [message, setMessage] = useState(null)
@@ -30,20 +44,34 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
       const seqA = Number(a.sequence_no) || 0
       const seqB = Number(b.sequence_no) || 0
       if (seqA !== seqB) return seqA - seqB
-      return new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
+      return new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
     })
   }, [entries])
 
-  const entryCount = sortedEntries.length
+  const groupedDays = useMemo(() => {
+    const groups = []
+    const byDate = new Map()
+    for (const entry of sortedEntries) {
+      const dateKey = getIstDateKey(entry.created_at)
+      if (!byDate.has(dateKey)) {
+        const group = { dateKey, entries: [] }
+        byDate.set(dateKey, group)
+        groups.push(group)
+      }
+      byDate.get(dateKey).entries.push(entry)
+    }
+    return groups
+  }, [sortedEntries])
 
-  // Keep the newest entry visible at the bottom when history loads or grows.
+  const entryCount = sortedEntries.length
+  const todayKey = getIstTodayKey()
+
   useEffect(() => {
     if (listEndRef.current?.scrollIntoView) {
       listEndRef.current.scrollIntoView({ block: 'end' })
     }
   }, [entryCount])
 
-  // Escape closes the panel unless a save is in flight.
   useEffect(() => {
     const handleKeyDown = (event) => {
       if (event.key === 'Escape' && !isSaving) onClose()
@@ -54,7 +82,6 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
 
   const handleTextChange = (event) => {
     setNoteText(event.target.value)
-    // A changed draft is a new note: never reuse a prior idempotency token.
     tokenRef.current = null
     if (message?.type === 'error') setMessage(null)
   }
@@ -62,14 +89,11 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
   const handleSubmit = async (event) => {
     event.preventDefault()
     if (isSaving || !canWrite) return
-
     if (noteText.trim().length === 0) {
       setMessage({ type: 'error', text: 'Please enter a note before saving.' })
       return
     }
 
-    // One token per distinct save attempt. Retrying the same failed attempt is
-    // idempotent; editing the draft clears the token and starts a new attempt.
     if (!tokenRef.current && typeof crypto !== 'undefined' && crypto.randomUUID) {
       tokenRef.current = crypto.randomUUID()
     }
@@ -80,7 +104,7 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
       await onSave(noteText, tokenRef.current)
       tokenRef.current = null
       setNoteText('')
-      setMessage({ type: 'success', text: 'Note saved permanently.' })
+      setMessage({ type: 'success', text: 'Note saved. It has been added to the timeline and cannot be overwritten or deleted.' })
     } catch (err) {
       setMessage({
         type: 'error',
@@ -104,8 +128,8 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
         className="admin-modal-dialog"
         onClick={(event) => event.stopPropagation()}
         style={{
-          maxWidth: '620px',
-          width: 'min(620px, calc(100vw - 24px))',
+          maxWidth: '680px',
+          width: 'min(680px, calc(100vw - 24px))',
           maxHeight: 'min(90vh, calc(100dvh - 24px))',
           display: 'flex',
           flexDirection: 'column',
@@ -118,87 +142,64 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
               📝 Order Notepad — {order?.order_number || order?.id || 'Order'}
             </h3>
             <span style={{ fontSize: '11.5px', color: '#64748b', display: 'block', marginTop: '3px' }}>
-              Permanent append-only notes • Oldest first, newest at the bottom • Times in IST
+              Date-wise timeline • IST timestamps • Saved additions are permanent
             </span>
           </div>
-          <button
-            type="button"
-            className="modal-close-btn"
-            onClick={onClose}
-            disabled={isSaving}
-            aria-label="Close order notepad"
-          >
-            ✕
-          </button>
+          <button type="button" className="modal-close-btn" onClick={onClose} disabled={isSaving} aria-label="Close order notepad">✕</button>
         </div>
 
-        <div
-          className="admin-modal-body"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '14px',
-            padding: '16px 20px',
-            overflowY: 'auto',
-            flex: 1,
-            minHeight: 0
-          }}
-        >
+        <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '16px 20px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <strong style={{ fontSize: '13px', color: '#0f172a' }}>
-              Note History ({entryCount})
-            </strong>
-            <span style={{ fontSize: '11px', color: '#64748b' }}>
-              Saved notes cannot be edited or deleted.
-            </span>
+            <strong style={{ fontSize: '13px', color: '#0f172a' }}>Note Timeline ({entryCount} {entryCount === 1 ? 'entry' : 'entries'})</strong>
+            <span style={{ fontSize: '11px', color: '#64748b' }}>Previous entries are never overwritten or deleted.</span>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {isLoadingHistory ? (
-              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
-                Loading note history…
+              <div style={{ background: '#f8fafc', padding: '14px', borderRadius: '8px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>Loading note history…</div>
+            ) : historyError ? (
+              <div role="alert" style={{ background: '#fef2f2', padding: '12px 14px', borderRadius: '8px', fontSize: '12.5px', color: '#991b1b', border: '1px solid #fecaca' }}>
+                <strong>Could not load note history.</strong>
+                <div style={{ marginTop: '4px', lineHeight: 1.45 }}>{historyError}</div>
               </div>
             ) : entryCount === 0 ? (
-              <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
-                No notes recorded for this order yet.
+              <div style={{ background: '#f8fafc', padding: '18px 14px', borderRadius: '8px', border: '1px dashed #cbd5e1', textAlign: 'center' }}>
+                <div style={{ fontSize: '22px', marginBottom: '6px' }}>🗒️</div>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: '#334155' }}>No notes for this order yet</div>
+                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '4px' }}>Add the first note below. It will be saved with server date/time (IST).</div>
               </div>
             ) : (
-              sortedEntries.map((entry, index) => {
-                const ts = formatDateTimeParts(entry.created_at)
+              groupedDays.map((group) => {
+                const isToday = group.dateKey === todayKey
                 return (
-                  <div
-                    key={entry.id || `${entry.sequence_no}-${index}`}
-                    style={{
-                      border: '1px solid #e2e8f0',
-                      borderRadius: '6px',
-                      padding: '10px 12px',
-                      background: '#ffffff',
-                      fontSize: '12.5px'
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-                      <span
-                        style={{
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          padding: '2px 7px',
-                          borderRadius: '4px',
-                          background: '#eef2ff',
-                          color: '#3730a3'
-                        }}
-                      >
-                        #{entry.sequence_no || index + 1}
-                      </span>
-                      <span style={{ fontSize: '11px', color: '#64748b' }}>
-                        {ts.date} {ts.time} IST • By <strong>{entry.created_by_name || 'Staff'}</strong>
-                        {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
-                        {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
-                      </span>
+                  <section key={group.dateKey} aria-label={`Notes for ${group.dateKey}`} style={{ border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden', background: '#fff' }}>
+                    <div style={{ padding: '8px 12px', background: isToday ? '#eff6ff' : '#f8fafc', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <div style={{ fontSize: '12.5px', fontWeight: 700, color: isToday ? '#1d4ed8' : '#334155' }}>
+                        📅 {formatDateHeading(group.dateKey)} {isToday ? <span style={{ fontSize: '11px', fontWeight: 700, color: '#2563eb' }}>(Today, IST)</span> : null}
+                      </div>
+                      <div style={{ fontSize: '11px', color: '#64748b' }}>{group.entries.length} {group.entries.length === 1 ? 'addition' : 'additions'}</div>
                     </div>
-                    <div style={{ color: '#1e293b', lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
-                      {entry.note_text}
+                    <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      {group.entries.map((entry, index) => {
+                        const ts = formatDateTimeParts(entry.created_at)
+                        return (
+                          <div key={entry.id || `${entry.sequence_no}-${index}`} style={{ border: '1px solid #e2e8f0', borderRadius: '6px', padding: '10px 12px', background: '#ffffff' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                              <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 7px', borderRadius: '4px', background: '#eef2ff', color: '#3730a3' }}>
+                                Addition #{entry.sequence_no || index + 1}
+                              </span>
+                              <span style={{ fontSize: '11px', color: '#64748b' }}>
+                                {ts.time} IST • <strong>{entry.created_by_name || 'Staff'}</strong>
+                                {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
+                                {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
+                              </span>
+                            </div>
+                            <div style={{ color: '#1e293b', lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word', fontSize: '12.5px' }}>{entry.note_text}</div>
+                          </div>
+                        )
+                      })}
                     </div>
-                  </div>
+                  </section>
                 )
               })
             )}
@@ -206,68 +207,34 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
           </div>
 
           {message && (
-            <div
-              role="status"
-              style={{
-                padding: '9px 12px',
-                borderRadius: '6px',
-                fontSize: '12.5px',
-                fontWeight: 600,
-                background: message.type === 'success' ? '#dcfce7' : '#fee2e2',
-                color: message.type === 'success' ? '#166534' : '#991b1b',
-                border: message.type === 'success' ? '1px solid #bbf7d0' : '1px solid #fecaca'
-              }}
-            >
-              {message.type === 'success' ? '✓ ' : '⚠ '}
-              {message.text}
+            <div role="status" style={{ padding: '9px 12px', borderRadius: '6px', fontSize: '12.5px', fontWeight: 600, background: message.type === 'success' ? '#dcfce7' : '#fee2e2', color: message.type === 'success' ? '#166534' : '#991b1b', border: message.type === 'success' ? '1px solid #bbf7d0' : '1px solid #fecaca' }}>
+              {message.type === 'success' ? '✓ ' : '⚠ '}{message.text}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
             <label htmlFor="order-notepad-text" style={{ fontSize: '13px', fontWeight: 600, color: '#0f172a' }}>
-              Add a new note
+              Add note for {formatDateHeading(todayKey)} (IST)
             </label>
+            <div style={{ fontSize: '11.5px', color: '#64748b', marginTop: '-2px' }}>
+              Saving adds a new timestamped entry. If today already has notes, this will appear below them in the same date section. Previous notes remain unchanged.
+            </div>
             <textarea
               id="order-notepad-text"
               className="form-textarea"
               value={noteText}
               onChange={handleTextChange}
-              placeholder="Type a note for this order. Line breaks are preserved."
+              placeholder="Type note details for this order…"
               rows={4}
               maxLength={10000}
               disabled={isSaving || !canWrite}
-              style={{
-                width: '100%',
-                resize: 'vertical',
-                minHeight: '92px',
-                padding: '10px 12px',
-                borderRadius: '6px',
-                border: '1px solid #cbd5e1',
-                fontSize: '13px',
-                fontFamily: 'inherit',
-                lineHeight: 1.5,
-                boxSizing: 'border-box'
-              }}
+              style={{ width: '100%', resize: 'vertical', minHeight: '92px', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', fontFamily: 'inherit', lineHeight: 1.5, boxSizing: 'border-box' }}
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '11px', color: '#94a3b8' }}>
-                {noteText.length}/10000 characters
-              </span>
+              <span style={{ fontSize: '11px', color: '#94a3b8' }}>{noteText.length}/10000 characters</span>
               <div style={{ display: 'flex', gap: '8px' }}>
-                <button
-                  type="button"
-                  className="btn-outline btn-sm"
-                  onClick={onClose}
-                  disabled={isSaving}
-                >
-                  Close
-                </button>
-                <button
-                  type="submit"
-                  className="btn-primary btn-sm"
-                  disabled={isSaving || !canWrite || noteText.trim().length === 0}
-                  style={{ fontWeight: 600 }}
-                >
+                <button type="button" className="btn-outline btn-sm" onClick={onClose} disabled={isSaving}>Close</button>
+                <button type="submit" className="btn-primary btn-sm" disabled={isSaving || !canWrite || noteText.trim().length === 0} style={{ fontWeight: 600 }}>
                   {isSaving ? 'Saving…' : 'Save Note'}
                 </button>
               </div>
