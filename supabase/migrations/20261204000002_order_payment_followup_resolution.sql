@@ -720,7 +720,7 @@ BEGIN
     v_actor_email,
     v_actor_role,
     v_activity_type,
-    pg_catalog.substring(v_activity_summary FROM 1 FOR 3000),
+    pg_catalog.left(v_activity_summary, 3000),
     pg_catalog.jsonb_build_object(
       'followup_id', v_followup_id,
       'sequence_no', v_next_seq,
