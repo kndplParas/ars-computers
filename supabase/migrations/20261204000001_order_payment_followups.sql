@@ -9,14 +9,23 @@
 -- 2. Enforce database-level immutability (BEFORE UPDATE OR DELETE / TRUNCATE
 --    triggers) and revoke all direct table privileges from PUBLIC, anon, and
 --    authenticated so all access flows exclusively through SECURITY DEFINER RPCs.
--- 3. Restrict payment follow-up viewing and actions strictly to:
---    superadmin, admin, hr, account.
---    Deny all access to: technical, engineer, inventory_staff.
--- 4. Support Asia/Kolkata calendar dates for Follow-up Due Today (red dot) and
---    Overdue Promise indicators, including completed orders with unpaid balances,
---    while suppressing reminders on cancelled, binned, removed, and fully paid orders.
--- 5. Preserve complete audit trail in public.order_activities and public.audit_logs.
--- 6. Preserve all existing actual-payment permissions and payment workflows intact.
+-- 3. Enforce exact 7-role RBAC matrix:
+--    - VIEW reminders, active promises & chronological history (for already
+--      authorized orders): ALL 7 active staff roles
+--      ('superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff').
+--    - CREATE follow-ups or promise extensions: STRICTLY ONLY
+--      ('superadmin', 'hr', 'account').
+--      Admin, technical, engineer, and inventory_staff are view-only.
+--    - UPDATE / DELETE history: NOBODY (database trigger enforced).
+-- 4. Compute promise fulfillment per promise window [promise.created_at, next_promise.created_at)
+--    using actual order_payments so partial installments fulfilled on time do
+--    not remain overdue while overall order balance > 0, and historical missed
+--    or extended promises are never falsely marked fulfilled if settled later.
+-- 5. Use Asia/Kolkata dates consistently; suppress active reminders/overdue
+--    indicators for cancelled, binned, removed, and fully paid orders while
+--    supporting completed orders with outstanding balances.
+-- 6. Preserve all existing order visibility, PII redaction (hr), financial NULL
+--    masking (inventory_staff), and actual-payment permissions/workflows intact.
 -- ============================================================================
 
 BEGIN;
@@ -153,6 +162,8 @@ END $$;
 -- ----------------------------------------------------------------------------
 -- 4. SECURE RPC: public.record_order_payment_followup
 -- ----------------------------------------------------------------------------
+-- Strictly restricted to ('superadmin', 'hr', 'account').
+-- Admin, technical, engineer, and inventory_staff are denied write access.
 CREATE OR REPLACE FUNCTION public.record_order_payment_followup(
   p_order_id UUID,
   p_entry_kind TEXT DEFAULT 'followup_call',
@@ -183,9 +194,13 @@ DECLARE
 
   v_prev_promised_amount NUMERIC(12, 2);
   v_prev_promised_date DATE;
+  v_prev_balance_at_entry NUMERIC(12, 2);
+  v_prev_promise_created_at TIMESTAMPTZ;
+  v_prev_paid_toward_promise NUMERIC(12, 2) := 0;
+  v_prev_promise_fulfilled BOOLEAN := false;
   v_is_extension BOOLEAN := false;
   v_next_seq INTEGER;
-  v_now TIMESTAMPTZ := timezone('utc'::text, now());
+  v_now TIMESTAMPTZ := pg_catalog.clock_timestamp();
   v_followup_id UUID;
   v_activity_type TEXT;
   v_activity_summary TEXT;
@@ -197,14 +212,14 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  -- 2. Verify active role authorization (superadmin, admin, hr, account ONLY)
+  -- 2. Verify active role authorization (strictly superadmin, hr, account ONLY)
   SELECT role, full_name, email, employee_code
   INTO v_actor_role, v_actor_name, v_actor_email, v_actor_code
   FROM public.admin_users
   WHERE id = v_actor_id AND is_active = true;
 
-  IF v_actor_role IS NULL OR v_actor_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN
-    RAISE EXCEPTION 'Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.'
+  IF v_actor_role IS NULL OR v_actor_role NOT IN ('superadmin', 'hr', 'account') THEN
+    RAISE EXCEPTION 'Access denied: Creating payment follow-ups or extensions is restricted to Superadmin, HR, and Accounts.'
       USING ERRCODE = '42501';
   END IF;
 
@@ -296,16 +311,31 @@ BEGIN
       USING ERRCODE = 'check_violation';
   END IF;
 
-  -- 6. Look up latest prior promise on this order (if any) without mutating history
-  SELECT promised_amount, promised_date
-  INTO v_prev_promised_amount, v_prev_promised_date
+  -- 6. Look up latest prior promise & whether that installment was already fulfilled
+  SELECT promised_amount, promised_date, balance_at_entry, created_at
+  INTO v_prev_promised_amount, v_prev_promised_date, v_prev_balance_at_entry, v_prev_promise_created_at
   FROM public.order_payment_followups
   WHERE order_id = p_order_id
     AND promised_date IS NOT NULL
   ORDER BY sequence_no DESC, created_at DESC
   LIMIT 1;
 
-  IF p_promised_date IS NOT NULL AND (v_prev_promised_date IS NOT NULL OR v_clean_kind = 'promise_extension') THEN
+  IF v_prev_promised_date IS NOT NULL THEN
+    SELECT COALESCE(SUM(op.amount_received), 0)
+    INTO v_prev_paid_toward_promise
+    FROM public.order_payments op
+    WHERE op.order_id = p_order_id
+      AND op.received_at >= v_prev_promise_created_at;
+
+    v_prev_promise_fulfilled := (
+      v_prev_paid_toward_promise >= COALESCE(v_prev_promised_amount, v_prev_balance_at_entry, 0)
+    );
+  END IF;
+
+  IF p_promised_date IS NOT NULL AND (
+    v_clean_kind = 'promise_extension' OR
+    (v_prev_promised_date IS NOT NULL AND NOT v_prev_promise_fulfilled)
+  ) THEN
     v_is_extension := true;
     IF v_clean_kind = 'initial_promise' THEN
       v_clean_kind := 'promise_extension';
@@ -474,6 +504,11 @@ GRANT EXECUTE ON FUNCTION public.record_order_payment_followup(UUID, TEXT, NUMER
 -- ----------------------------------------------------------------------------
 -- 5. SECURE RPC: public.get_order_payment_followups
 -- ----------------------------------------------------------------------------
+-- All 7 active staff roles ('superadmin', 'admin', 'hr', 'account', 'technical',
+-- 'engineer', 'inventory_staff') can inspect complete chronological follow-up
+-- history strictly for orders they are already authorized to view in get_admin_orders.
+-- Computes per-promise installment fulfillment from order_payments within each
+-- promise's active time window without ever altering immutable history rows.
 CREATE OR REPLACE FUNCTION public.get_order_payment_followups(p_order_id UUID)
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -485,6 +520,7 @@ DECLARE
   v_role TEXT;
   v_order RECORD;
   v_followups JSONB;
+  v_ist_today DATE := (pg_catalog.now() AT TIME ZONE 'Asia/Kolkata')::date;
 BEGIN
   -- 1. Validate caller authentication
   v_actor_id := auth.uid();
@@ -493,15 +529,15 @@ BEGIN
       USING ERRCODE = 'insufficient_privilege';
   END IF;
 
-  -- 2. Strictly enforce allowed roles (superadmin, admin, hr, account ONLY)
+  -- 2. Verify active staff role across all 7 staff roles
   v_role := public.get_staff_role();
-  IF v_role IS NULL OR v_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN
-    RAISE EXCEPTION 'Access denied: Payment follow-up history is restricted to Superadmin, Admin, HR, and Accounts.'
+  IF v_role IS NULL OR v_role NOT IN ('superadmin', 'admin', 'hr', 'account', 'technical', 'engineer', 'inventory_staff') THEN
+    RAISE EXCEPTION 'Access denied: Active staff authorization required.'
       USING ERRCODE = '42501';
   END IF;
 
-  -- 3. Verify target order exists and caller is permitted to view its row scope
-  SELECT id, is_in_bin, is_removed
+  -- 3. Verify target order exists and caller has exact row visibility parity
+  SELECT id, status, is_in_bin, is_removed, assigned_engineer_id, created_by
   INTO v_order
   FROM public.orders
   WHERE id = p_order_id;
@@ -511,12 +547,81 @@ BEGIN
       USING ERRCODE = 'no_data_found';
   END IF;
 
-  IF v_role IN ('hr', 'account') AND (COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false)) THEN
+  IF v_role = 'inventory_staff' AND (
+    COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false) OR v_order.status = 'cancelled'
+  ) THEN
+    RAISE EXCEPTION 'Access denied: Order is outside Inventory Staff visibility scope.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF v_role = 'engineer' AND (
+    COALESCE(v_order.is_in_bin, false)
+    OR COALESCE(v_order.is_removed, false)
+    OR NOT (
+      v_order.assigned_engineer_id = v_actor_id OR
+      v_order.created_by = v_actor_id OR
+      (v_order.assigned_engineer_id IS NULL AND v_order.status IN ('new', 'processing'))
+    )
+  ) THEN
+    RAISE EXCEPTION 'Access denied: Order is outside Engineer visibility scope.'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF v_role IN ('technical', 'hr', 'account') AND (
+    COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false)
+  ) THEN
     RAISE EXCEPTION 'Access denied: Order is outside authorized operational scope.'
       USING ERRCODE = '42501';
   END IF;
 
-  -- 4. Return complete chronological append-only history
+  -- 4. Return complete chronological append-only history with per-promise window evaluation
+  WITH ordered_entries AS (
+    SELECT f.*
+    FROM public.order_payment_followups f
+    WHERE f.order_id = p_order_id
+  ),
+  promise_windows AS (
+    SELECT
+      f.id,
+      f.created_at AS window_start,
+      LEAD(f.created_at) OVER (ORDER BY f.sequence_no ASC, f.created_at ASC) AS window_end,
+      LEAD((f.created_at AT TIME ZONE 'Asia/Kolkata')::date) OVER (ORDER BY f.sequence_no ASC, f.created_at ASC) AS next_promise_ist_date,
+      f.promised_date,
+      COALESCE(f.promised_amount, f.balance_at_entry) AS target_amount
+    FROM ordered_entries f
+    WHERE f.promised_date IS NOT NULL
+  ),
+  promise_eval AS (
+    SELECT
+      pw.id,
+      pw.window_end,
+      pw.next_promise_ist_date,
+      pw.promised_date,
+      pw.target_amount,
+      COALESCE((
+        SELECT SUM(op.amount_received)
+        FROM public.order_payments op
+        WHERE op.order_id = p_order_id
+          AND op.received_at >= pw.window_start
+          AND (pw.window_end IS NULL OR op.received_at < pw.window_end)
+      ), 0::numeric) AS paid_in_window,
+      COALESCE((
+        SELECT SUM(op.amount_received)
+        FROM public.order_payments op
+        WHERE op.order_id = p_order_id
+          AND op.received_at >= pw.window_start
+          AND (pw.window_end IS NULL OR op.received_at < pw.window_end)
+          AND (op.received_at AT TIME ZONE 'Asia/Kolkata')::date <= pw.promised_date
+      ), 0::numeric) AS paid_on_time,
+      (
+        SELECT MAX(op.received_at)
+        FROM public.order_payments op
+        WHERE op.order_id = p_order_id
+          AND op.received_at >= pw.window_start
+          AND (pw.window_end IS NULL OR op.received_at < pw.window_end)
+      ) AS fulfilled_or_last_payment_at
+    FROM promise_windows pw
+  )
   SELECT COALESCE(
     pg_catalog.jsonb_agg(
       pg_catalog.jsonb_build_object(
@@ -530,22 +635,48 @@ BEGIN
         'previous_promised_amount', f.previous_promised_amount,
         'previous_promised_date', f.previous_promised_date,
         'is_extension', f.is_extension,
-        'balance_at_entry', f.balance_at_entry,
+        'balance_at_entry', CASE
+          WHEN v_role = 'inventory_staff' THEN NULL
+          ELSE f.balance_at_entry
+        END,
         'customer_response', f.customer_response,
         'call_notes', f.call_notes,
         'created_by', f.created_by,
         'created_by_name', f.created_by_name,
         'created_by_role', f.created_by_role,
         'created_by_employee_code', f.created_by_employee_code,
-        'created_at', f.created_at
+        'created_at', f.created_at,
+        'promise_paid_amount', CASE WHEN pe.id IS NULL THEN NULL ELSE pe.paid_in_window END,
+        'promise_remaining_amount', CASE
+          WHEN pe.id IS NULL THEN NULL
+          ELSE GREATEST(0, pe.target_amount - pe.paid_in_window)
+        END,
+        'promise_fulfilled_at', CASE
+          WHEN pe.id IS NOT NULL AND pe.paid_in_window >= pe.target_amount THEN pe.fulfilled_or_last_payment_at
+          ELSE NULL
+        END,
+        'promise_status', CASE
+          WHEN pe.id IS NULL THEN NULL
+          WHEN pe.paid_in_window >= pe.target_amount THEN
+            CASE WHEN pe.paid_on_time >= pe.target_amount THEN 'fulfilled' ELSE 'fulfilled_late' END
+          WHEN pe.window_end IS NOT NULL THEN
+            CASE
+              WHEN pe.promised_date < COALESCE(pe.next_promise_ist_date, v_ist_today) THEN 'missed'
+              ELSE 'extended'
+            END
+          WHEN v_order.status = 'cancelled' OR COALESCE(v_order.is_in_bin, false) OR COALESCE(v_order.is_removed, false) THEN 'closed_unfulfilled'
+          WHEN pe.promised_date < v_ist_today THEN 'overdue'
+          WHEN pe.promised_date = v_ist_today THEN 'due_today'
+          ELSE 'pending'
+        END
       )
       ORDER BY f.sequence_no ASC, f.created_at ASC
     ),
     '[]'::jsonb
   )
   INTO v_followups
-  FROM public.order_payment_followups f
-  WHERE f.order_id = p_order_id;
+  FROM ordered_entries f
+  LEFT JOIN promise_eval pe ON pe.id = f.id;
 
   RETURN v_followups;
 END;
@@ -555,12 +686,13 @@ REVOKE ALL ON FUNCTION public.get_order_payment_followups(UUID) FROM PUBLIC, ano
 GRANT EXECUTE ON FUNCTION public.get_order_payment_followups(UUID) TO authenticated;
 
 -- ----------------------------------------------------------------------------
--- 6. UPDATE RPC: public.get_admin_orders (Add Role-Protected Follow-up Summary)
+-- 6. UPDATE RPC: public.get_admin_orders (All 7 Staff Roles See Authorized Summaries)
 -- ----------------------------------------------------------------------------
--- Preserves all visibility filters, PII redactions, financial masking, and
--- cost_price_snapshot access from 20261120000023_secure_order_financial_rpcs.sql.
--- Adds payment_followup_summary (Asia/Kolkata calendar math) strictly for
--- ('superadmin', 'admin', 'hr', 'account'); NULL for ('technical', 'engineer', 'inventory_staff').
+-- Preserves all visibility filters, PII redactions (hr), financial masking
+-- (inventory_staff), and cost_price_snapshot access from 20261120000023.
+-- Projects payment_followup_summary (Asia/Kolkata calendar math + installment
+-- fulfillment against order_payments) for ALL 7 active staff roles on rows
+-- already within their row-level visibility scope.
 CREATE OR REPLACE FUNCTION public.get_admin_orders(
   p_status text DEFAULT NULL::text,
   p_limit integer DEFAULT NULL::integer,
@@ -699,75 +831,120 @@ BEGIN
       'is_in_bin', o.is_in_bin,
       'is_removed', o.is_removed,
       'updated_at', o.updated_at,
-      'payment_followup_summary', CASE
-        WHEN v_role NOT IN ('superadmin', 'admin', 'hr', 'account') THEN NULL
-        ELSE (
-          SELECT pg_catalog.jsonb_build_object(
-            'ist_today', v_ist_today,
-            'outstanding_balance', GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)),
-            'followup_count', COALESCE(stats.followup_count, 0),
-            'promise_count', COALESCE(stats.promise_count, 0),
-            'extension_count', COALESCE(stats.extension_count, 0),
-            'latest_promised_amount', lp.promised_amount,
-            'latest_promised_date', lp.promised_date,
-            'next_followup_date', lf.next_followup_date,
-            'last_followup_at', lf.created_at,
-            'last_followup_by_name', lf.created_by_name,
-            'last_followup_by_role', lf.created_by_role,
-            'last_entry_kind', lf.entry_kind,
-            'last_customer_response', lf.customer_response,
-            'is_followup_due_today', (
-              o.status <> 'cancelled'
-              AND NOT COALESCE(o.is_in_bin, false)
-              AND NOT COALESCE(o.is_removed, false)
-              AND GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)) > 0
-              AND (
-                (lf.next_followup_date IS NOT NULL AND lf.next_followup_date <= v_ist_today)
-                OR (lp.promised_date IS NOT NULL AND lp.promised_date = v_ist_today)
+      'payment_followup_summary', (
+        SELECT pg_catalog.jsonb_build_object(
+          'ist_today', v_ist_today,
+          'outstanding_balance', CASE
+            WHEN v_role = 'inventory_staff' THEN NULL
+            ELSE GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0))
+          END,
+          'followup_count', COALESCE(stats.followup_count, 0),
+          'promise_count', COALESCE(stats.promise_count, 0),
+          'extension_count', COALESCE(stats.extension_count, 0),
+          'latest_promised_amount', lp.promised_amount,
+          'latest_promised_date', lp.promised_date,
+          'latest_promise_paid_amount', CASE
+            WHEN lp.promised_date IS NULL THEN NULL
+            ELSE COALESCE(lp_pay.paid_since_promise, 0)
+          END,
+          'latest_promise_remaining_amount', CASE
+            WHEN lp.promised_date IS NULL THEN NULL
+            ELSE GREATEST(0, COALESCE(lp.promised_amount, lp.balance_at_entry, 0) - COALESCE(lp_pay.paid_since_promise, 0))
+          END,
+          'is_latest_promise_fulfilled', (
+            lp.promised_date IS NOT NULL
+            AND COALESCE(lp_pay.paid_since_promise, 0) >= COALESCE(lp.promised_amount, lp.balance_at_entry, 0)
+          ),
+          'has_open_unfulfilled_promise', (
+            o.status <> 'cancelled'
+            AND NOT COALESCE(o.is_in_bin, false)
+            AND NOT COALESCE(o.is_removed, false)
+            AND GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)) > 0
+            AND lp.promised_date IS NOT NULL
+            AND COALESCE(lp_pay.paid_since_promise, 0) < COALESCE(lp.promised_amount, lp.balance_at_entry, 0)
+          ),
+          'next_followup_date', lf.next_followup_date,
+          'last_followup_at', lf.created_at,
+          'last_followup_by_name', lf.created_by_name,
+          'last_followup_by_role', lf.created_by_role,
+          'last_entry_kind', lf.entry_kind,
+          'last_customer_response', lf.customer_response,
+          'is_followup_due_today', (
+            o.status <> 'cancelled'
+            AND NOT COALESCE(o.is_in_bin, false)
+            AND NOT COALESCE(o.is_removed, false)
+            AND GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)) > 0
+            AND (
+              (
+                lf.next_followup_date IS NOT NULL
+                AND lf.next_followup_date <= v_ist_today
+                AND NOT (
+                  lp.promised_date IS NOT NULL
+                  AND COALESCE(lp_pay.paid_since_promise, 0) >= COALESCE(lp.promised_amount, lp.balance_at_entry, 0)
+                  AND lp_pay.last_payment_at IS NOT NULL
+                  AND lp_pay.last_payment_at >= lf.created_at
+                )
               )
-            ),
-            'is_promise_overdue', (
-              o.status <> 'cancelled'
-              AND NOT COALESCE(o.is_in_bin, false)
-              AND NOT COALESCE(o.is_removed, false)
-              AND GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)) > 0
-              AND lp.promised_date IS NOT NULL
-              AND lp.promised_date < v_ist_today
+              OR (
+                lp.promised_date IS NOT NULL
+                AND lp.promised_date = v_ist_today
+                AND COALESCE(lp_pay.paid_since_promise, 0) < COALESCE(lp.promised_amount, lp.balance_at_entry, 0)
+              )
             )
+          ),
+          'is_promise_overdue', (
+            o.status <> 'cancelled'
+            AND NOT COALESCE(o.is_in_bin, false)
+            AND NOT COALESCE(o.is_removed, false)
+            AND GREATEST(0, COALESCE(o.total_amount, 0) - COALESCE(o.paid_amount, 0)) > 0
+            AND lp.promised_date IS NOT NULL
+            AND COALESCE(lp_pay.paid_since_promise, 0) < COALESCE(lp.promised_amount, lp.balance_at_entry, 0)
+            AND lp.promised_date < v_ist_today
           )
-          FROM (
-            SELECT
-              COUNT(*) AS followup_count,
-              COUNT(*) FILTER (WHERE f.promised_date IS NOT NULL) AS promise_count,
-              COUNT(*) FILTER (WHERE f.is_extension) AS extension_count
-            FROM public.order_payment_followups f
-            WHERE f.order_id = o.id
-          ) stats
-          LEFT JOIN LATERAL (
-            SELECT
-              f1.next_followup_date,
-              f1.created_at,
-              f1.created_by_name,
-              f1.created_by_role,
-              f1.entry_kind,
-              f1.customer_response
-            FROM public.order_payment_followups f1
-            WHERE f1.order_id = o.id
-            ORDER BY f1.sequence_no DESC, f1.created_at DESC
-            LIMIT 1
-          ) lf ON true
-          LEFT JOIN LATERAL (
-            SELECT
-              f2.promised_amount,
-              f2.promised_date
-            FROM public.order_payment_followups f2
-            WHERE f2.order_id = o.id
-              AND f2.promised_date IS NOT NULL
-            ORDER BY f2.sequence_no DESC, f2.created_at DESC
-            LIMIT 1
-          ) lp ON true
         )
-      END,
+        FROM (
+          SELECT
+            COUNT(*) AS followup_count,
+            COUNT(*) FILTER (WHERE f.promised_date IS NOT NULL) AS promise_count,
+            COUNT(*) FILTER (WHERE f.is_extension) AS extension_count
+          FROM public.order_payment_followups f
+          WHERE f.order_id = o.id
+        ) stats
+        LEFT JOIN LATERAL (
+          SELECT
+            f1.next_followup_date,
+            f1.created_at,
+            f1.created_by_name,
+            f1.created_by_role,
+            f1.entry_kind,
+            f1.customer_response
+          FROM public.order_payment_followups f1
+          WHERE f1.order_id = o.id
+          ORDER BY f1.sequence_no DESC, f1.created_at DESC
+          LIMIT 1
+        ) lf ON true
+        LEFT JOIN LATERAL (
+          SELECT
+            f2.promised_amount,
+            f2.promised_date,
+            f2.balance_at_entry,
+            f2.created_at
+          FROM public.order_payment_followups f2
+          WHERE f2.order_id = o.id
+            AND f2.promised_date IS NOT NULL
+          ORDER BY f2.sequence_no DESC, f2.created_at DESC
+          LIMIT 1
+        ) lp ON true
+        LEFT JOIN LATERAL (
+          SELECT
+            COALESCE(SUM(op.amount_received), 0) AS paid_since_promise,
+            MAX(op.received_at) AS last_payment_at
+          FROM public.order_payments op
+          WHERE op.order_id = o.id
+            AND lp.created_at IS NOT NULL
+            AND op.received_at >= lp.created_at
+        ) lp_pay ON true
+      ),
       'order_items', COALESCE((
         SELECT jsonb_agg(
           jsonb_build_object(

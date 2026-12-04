@@ -21,12 +21,15 @@ import CustomerEmailModal from '../../components/admin/CustomerEmailModal.jsx'
 import BusinessAnalyticsOverlay from '../../components/admin/BusinessAnalyticsOverlay.jsx'
 import OrderAttachmentPreviewModal from '../../components/admin/OrderAttachmentPreviewModal.jsx'
 import {
-  canAccessPaymentFollowups,
+  canViewPaymentFollowups,
+  canCreatePaymentFollowups,
   calculateOutstandingBalance,
   computePaymentFollowupSummary,
+  evaluateFollowupPromises,
   formatIstCalendarDate,
   getIstDateString,
   PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS,
+  PROMISE_STATUS_LABELS,
   CUSTOMER_RESPONSE_PRESETS
 } from '../../utils/paymentFollowupHelper.js'
 
@@ -54,7 +57,8 @@ export default function AdminOrdersPage() {
   const isAdminEmployee = adminUser?.role === 'admin'
   const userRole = (adminUser?.role || '').toLowerCase()
   const isOrderEditor = ['superadmin', 'hr', 'account', 'accountant', 'technical'].includes(userRole)
-  const canViewPaymentFollowups = canAccessPaymentFollowups(adminUser?.role)
+  const canViewFollowups = canViewPaymentFollowups(adminUser?.role)
+  const canCreateFollowups = canCreatePaymentFollowups(adminUser?.role)
 
   const {
     orders = [],
@@ -278,19 +282,19 @@ export default function AdminOrdersPage() {
 
   // Payment Follow-up & Promise Modal Handlers
   const handleOpenFollowupModal = (order) => {
-    if (!canViewPaymentFollowups || !order) return
+    if (!canCreateFollowups || !order) return
     const summary = computePaymentFollowupSummary(order)
     const remaining = calculateOutstandingBalance(order)
-    const hasExistingPromise = Boolean(summary.latest_promised_date)
+    const hasOpenPromise = Boolean(summary.has_open_unfulfilled_promise)
     const istToday = getIstDateString()
 
     setFollowupModal({
       isOpen: true,
       order,
-      entryKind: hasExistingPromise ? 'promise_extension' : 'initial_promise',
+      entryKind: hasOpenPromise ? 'promise_extension' : 'initial_promise',
       promisedAmount:
-        summary.latest_promised_amount != null && summary.latest_promised_amount <= remaining
-          ? String(summary.latest_promised_amount)
+        hasOpenPromise && summary.latest_promise_remaining_amount != null && summary.latest_promise_remaining_amount > 0
+          ? String(summary.latest_promise_remaining_amount)
           : remaining > 0
             ? String(remaining)
             : '',
@@ -320,7 +324,7 @@ export default function AdminOrdersPage() {
 
   const handleConfirmFollowup = async (e) => {
     e.preventDefault()
-    if (!followupModal.order || !canViewPaymentFollowups) return
+    if (!followupModal.order || !canCreateFollowups) return
 
     const remaining = calculateOutstandingBalance(followupModal.order)
     if (remaining <= 0) {
@@ -831,9 +835,9 @@ export default function AdminOrdersPage() {
     return calculateMonthlyCycleMetrics(orders, currentCalendarMonth, currentCalendarYear, true)
   }, [orders, currentCalendarMonth, currentCalendarYear])
 
-  // Follow-up Reminder Counts across non-bin operational orders (Authorized roles ONLY)
+  // Follow-up Reminder Counts across non-bin operational orders (All 7 staff roles)
   const followupAlertCounts = useMemo(() => {
-    if (!canViewPaymentFollowups) {
+    if (!canViewFollowups) {
       return { dueToday: 0, overdue: 0 }
     }
     let dueToday = 0
@@ -845,7 +849,7 @@ export default function AdminOrdersPage() {
       if (summary.is_promise_overdue) overdue += 1
     }
     return { dueToday, overdue }
-  }, [cycleOrders, canViewPaymentFollowups])
+  }, [cycleOrders, canViewFollowups])
 
   // Filtered Orders within active cycle (Strictly Increasing Numerical Order Sequence)
   const filteredOrders = useMemo(() => {
@@ -868,8 +872,8 @@ export default function AdminOrdersPage() {
         return false
       }
 
-      // Follow-up & Promise filter (authorized roles only)
-      if (canViewPaymentFollowups && followupFilter !== 'all') {
+      // Follow-up & Promise filter (all 7 authorized staff roles)
+      if (canViewFollowups && followupFilter !== 'all') {
         const summary = computePaymentFollowupSummary(o)
         if (followupFilter === 'due_today' && !summary.is_followup_due_today) return false
         if (followupFilter === 'overdue' && !summary.is_promise_overdue) return false
@@ -892,7 +896,7 @@ export default function AdminOrdersPage() {
     })
 
     return sortOrdersAscending(list)
-  }, [cycleOrders, activeTab, paymentFilter, followupFilter, canViewPaymentFollowups, searchQuery])
+  }, [cycleOrders, activeTab, paymentFilter, followupFilter, canViewFollowups, searchQuery])
 
   // Monthly Report Count
   const eligibleExportCount = useMemo(
@@ -1254,7 +1258,7 @@ export default function AdminOrdersPage() {
             <option value="paid">Received</option>
           </select>
 
-          {canViewPaymentFollowups && (
+          {canViewFollowups && (
             <>
               <select
                 className="form-select"
@@ -1360,7 +1364,7 @@ export default function AdminOrdersPage() {
                 ) : (
                   filteredOrders.map((o) => {
                     const dateParts = formatDateTimeParts(o.created_at)
-                    const followupSummary = canViewPaymentFollowups ? computePaymentFollowupSummary(o) : null
+                    const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
                     return (
                       <tr
                         key={o.id}
@@ -1369,7 +1373,7 @@ export default function AdminOrdersPage() {
                       >
                         <td style={{ padding: '12px 14px', fontWeight: 600, color: '#0284c7' }}>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                            {canViewPaymentFollowups && followupSummary?.is_followup_due_today && (
+                            {canViewFollowups && followupSummary?.is_followup_due_today && (
                               <span
                                 className="order-followup-due-dot"
                                 title="Payment follow-up required today (IST)"
@@ -1422,7 +1426,7 @@ export default function AdminOrdersPage() {
                           >
                             {o.payment_status === 'paid' ? 'RECEIVED' : (o.payment_status || 'pending').toUpperCase()}
                           </span>
-                          {canViewPaymentFollowups && followupSummary?.is_promise_overdue && (
+                          {canViewFollowups && followupSummary?.is_promise_overdue && (
                             <span
                               className="order-promise-overdue-badge"
                               style={{
@@ -1441,7 +1445,7 @@ export default function AdminOrdersPage() {
                               OVERDUE • {formatIstCalendarDate(followupSummary.latest_promised_date)}
                             </span>
                           )}
-                          {canViewPaymentFollowups && !followupSummary?.is_promise_overdue && followupSummary?.is_followup_due_today && (
+                          {canViewFollowups && !followupSummary?.is_promise_overdue && followupSummary?.is_followup_due_today && (
                             <span
                               style={{
                                 display: 'block',
@@ -1458,7 +1462,7 @@ export default function AdminOrdersPage() {
                               Follow-up Today
                             </span>
                           )}
-                          {canViewPaymentFollowups &&
+                          {canViewFollowups &&
                             !followupSummary?.is_promise_overdue &&
                             !followupSummary?.is_followup_due_today &&
                             followupSummary?.is_eligible &&
@@ -1472,7 +1476,9 @@ export default function AdminOrdersPage() {
                                   fontWeight: 500
                                 }}
                               >
-                                Promised: {formatIstCalendarDate(followupSummary.latest_promised_date)}
+                                {followupSummary?.is_latest_promise_fulfilled
+                                  ? `✓ Installment Paid (${formatIstCalendarDate(followupSummary.latest_promised_date)})`
+                                  : `Promised: ${formatIstCalendarDate(followupSummary.latest_promised_date)}`}
                               </span>
                             )}
                         </td>
@@ -1557,13 +1563,13 @@ export default function AdminOrdersPage() {
             ) : (
               filteredOrders.map((o) => {
                 const dateParts = formatDateTimeParts(o.created_at)
-                const followupSummary = canViewPaymentFollowups ? computePaymentFollowupSummary(o) : null
+                const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
                 return (
                   <div key={o.id} className="admin-order-card-mobile" onClick={() => setSelectedOrder(o)}>
                     <div className="admin-order-card-mobile-top">
                       <div>
                         <span style={{ fontWeight: 700, fontSize: '0.95rem', color: '#0284c7', display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
-                          {canViewPaymentFollowups && followupSummary?.is_followup_due_today && (
+                          {canViewFollowups && followupSummary?.is_followup_due_today && (
                             <span
                               className="order-followup-due-dot"
                               title="Payment follow-up required today (IST)"
@@ -1639,7 +1645,7 @@ export default function AdminOrdersPage() {
                       </span>
                     </div>
 
-                    {canViewPaymentFollowups &&
+                    {canViewFollowups &&
                       (followupSummary?.is_followup_due_today ||
                         followupSummary?.is_promise_overdue ||
                         (followupSummary?.is_eligible && followupSummary?.latest_promised_date)) && (
@@ -2362,15 +2368,18 @@ export default function AdminOrdersPage() {
                     </div>
                   )}
 
-                  {/* Collection & Promise Tracker (Separate from Actual Received Payments) */}
-                  {!isInventoryStaff && canViewPaymentFollowups && (() => {
+                  {/* Collection & Promise Tracker (Visible to All 7 Roles; Creation Strictly Superadmin, HR & Accounts) */}
+                  {canViewFollowups && (() => {
+                    const hasFinancialVisibility =
+                      displayOrder.total_amount != null && displayOrder.paid_amount != null
                     const orderFollowupSummary = computePaymentFollowupSummary(displayOrder)
-                    const canLogFollowup =
-                      currentBal > 0 &&
+                    const isOrderEligibleForFollowup =
                       displayOrder.status !== 'cancelled' &&
                       !displayOrder.is_in_bin &&
-                      !displayOrder.is_removed
-                    const hasAnyPromise = Boolean(orderFollowupSummary.latest_promised_date)
+                      !displayOrder.is_removed &&
+                      (hasFinancialVisibility ? currentBal > 0 : orderFollowupSummary.is_eligible)
+                    const canLogFollowup = canCreateFollowups && isOrderEligibleForFollowup
+                    const hasOpenUnfulfilledPromise = Boolean(orderFollowupSummary.has_open_unfulfilled_promise)
                     return (
                       <div
                         className="order-promise-tracker-card"
@@ -2430,7 +2439,21 @@ export default function AdminOrdersPage() {
                                 OVERDUE PROMISE
                               </span>
                             )}
-                            {currentBal <= 0 && (
+                            {orderFollowupSummary.is_latest_promise_fulfilled && (
+                              <span
+                                style={{
+                                  padding: '2px 8px',
+                                  borderRadius: '999px',
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  background: '#dcfce7',
+                                  color: '#166534'
+                                }}
+                              >
+                                ✓ Latest Promise Fulfilled
+                              </span>
+                            )}
+                            {hasFinancialVisibility && currentBal <= 0 && (
                               <span
                                 style={{
                                   padding: '2px 8px',
@@ -2446,7 +2469,7 @@ export default function AdminOrdersPage() {
                             )}
                           </div>
 
-                          {canLogFollowup && (
+                          {canLogFollowup ? (
                             <button
                               type="button"
                               id="order-log-followup-btn"
@@ -2461,8 +2484,25 @@ export default function AdminOrdersPage() {
                               }}
                               onClick={() => handleOpenFollowupModal(displayOrder)}
                             >
-                              {hasAnyPromise ? '📞 Log Follow-up / Extend Promise' : '📞 Log Follow-up / Add Promise'}
+                              {hasOpenUnfulfilledPromise ? '📞 Log Follow-up / Extend Promise' : '📞 Log Follow-up / Add Promise'}
                             </button>
+                          ) : (
+                            !canCreateFollowups && (
+                              <span
+                                id="order-followup-readonly-notice"
+                                style={{
+                                  fontSize: '11px',
+                                  fontWeight: 600,
+                                  color: '#64748b',
+                                  background: '#ffffff',
+                                  border: '1px solid #cbd5e1',
+                                  padding: '4px 10px',
+                                  borderRadius: '6px'
+                                }}
+                              >
+                                👁️ View-Only (Follow-up Entry: Superadmin, HR &amp; Accounts)
+                              </span>
+                            )
                           )}
                         </div>
 
@@ -2473,6 +2513,15 @@ export default function AdminOrdersPage() {
                               {orderFollowupSummary.latest_promised_amount != null
                                 ? `₹${Number(orderFollowupSummary.latest_promised_amount).toFixed(2)}`
                                 : '—'}
+                              {orderFollowupSummary.latest_promise_paid_amount > 0 &&
+                                orderFollowupSummary.latest_promised_amount != null && (
+                                  <span style={{ display: 'block', fontSize: '11px', fontWeight: 500, color: orderFollowupSummary.is_latest_promise_fulfilled ? '#15803d' : '#475569' }}>
+                                    Paid toward promise: ₹{Number(orderFollowupSummary.latest_promise_paid_amount).toFixed(2)}
+                                    {orderFollowupSummary.latest_promise_remaining_amount > 0
+                                      ? ` (₹${Number(orderFollowupSummary.latest_promise_remaining_amount).toFixed(2)} left)`
+                                      : ''}
+                                  </span>
+                                )}
                             </div>
                           </div>
                           <div>
@@ -2587,8 +2636,8 @@ export default function AdminOrdersPage() {
                     )}
                   </div>
 
-                  {/* Append-Only Payment Follow-up & Promise History Timeline */}
-                  {!isInventoryStaff && canViewPaymentFollowups && (
+                  {/* Append-Only Payment Follow-up & Promise History Timeline (Visible to All 7 Roles) */}
+                  {canViewFollowups && (
                     <div style={{ marginTop: '16px' }} className="order-followup-timeline-section">
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ fontWeight: 600, color: '#0f172a' }}>
@@ -2600,63 +2649,88 @@ export default function AdminOrdersPage() {
                       </div>
                       {Array.isArray(displayOrder.order_payment_followups) && displayOrder.order_payment_followups.length > 0 ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                          {[...displayOrder.order_payment_followups]
-                            .sort((a, b) => {
-                              const seqDiff = (Number(a.sequence_no) || 0) - (Number(b.sequence_no) || 0)
-                              if (seqDiff !== 0) return seqDiff
-                              return new Date(a.created_at || 0) - new Date(b.created_at || 0)
-                            })
-                            .map((entry) => {
-                              const ts = formatDateTimeParts(entry.created_at)
-                              const kindLabel =
-                                PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS[entry.entry_kind] ||
-                                (entry.entry_kind || 'FOLLOWUP').replace(/_/g, ' ')
-                              return (
-                                <div
-                                  key={entry.id}
-                                  style={{
-                                    border: entry.is_extension ? '1px solid #fde68a' : '1px solid #e2e8f0',
-                                    background: entry.is_extension ? '#fffbeb' : '#ffffff',
-                                    borderRadius: '6px',
-                                    padding: '10px 12px',
-                                    fontSize: '12.5px'
-                                  }}
-                                >
-                                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          {evaluateFollowupPromises(
+                            displayOrder,
+                            displayOrder.order_payment_followups,
+                            displayOrder.order_payments
+                          ).map((entry) => {
+                            const ts = formatDateTimeParts(entry.created_at)
+                            const kindLabel =
+                              PAYMENT_FOLLOWUP_ENTRY_KIND_LABELS[entry.entry_kind] ||
+                              (entry.entry_kind || 'FOLLOWUP').replace(/_/g, ' ')
+                            const promiseStatusLabel = entry.promise_status
+                              ? PROMISE_STATUS_LABELS[entry.promise_status] || entry.promise_status
+                              : null
+                            const isFulfilledStatus = ['fulfilled', 'fulfilled_late'].includes(entry.promise_status)
+                            const isMissedOrOverdue = ['missed', 'overdue'].includes(entry.promise_status)
+                            return (
+                              <div
+                                key={entry.id}
+                                style={{
+                                  border: entry.is_extension ? '1px solid #fde68a' : '1px solid #e2e8f0',
+                                  background: entry.is_extension ? '#fffbeb' : '#ffffff',
+                                  borderRadius: '6px',
+                                  padding: '10px 12px',
+                                  fontSize: '12.5px'
+                                }}
+                              >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                    <span
+                                      style={{
+                                        fontSize: '11px',
+                                        fontWeight: 700,
+                                        padding: '2px 7px',
+                                        borderRadius: '4px',
+                                        background: entry.is_extension ? '#fef3c7' : '#e0f2fe',
+                                        color: entry.is_extension ? '#92400e' : '#0369a1'
+                                      }}
+                                    >
+                                      #{entry.sequence_no || '—'} • {kindLabel}
+                                    </span>
+                                    {promiseStatusLabel && (
                                       <span
                                         style={{
                                           fontSize: '11px',
                                           fontWeight: 700,
                                           padding: '2px 7px',
                                           borderRadius: '4px',
-                                          background: entry.is_extension ? '#fef3c7' : '#e0f2fe',
-                                          color: entry.is_extension ? '#92400e' : '#0369a1'
+                                          background: isFulfilledStatus
+                                            ? '#dcfce7'
+                                            : isMissedOrOverdue
+                                              ? '#fee2e2'
+                                              : '#f1f5f9',
+                                          color: isFulfilledStatus
+                                            ? '#166534'
+                                            : isMissedOrOverdue
+                                              ? '#991b1b'
+                                              : '#334155'
                                         }}
                                       >
-                                        #{entry.sequence_no || '—'} • {kindLabel}
+                                        {promiseStatusLabel}
                                       </span>
-                                      {entry.customer_response && (
-                                        <span
-                                          style={{
-                                            fontSize: '11px',
-                                            fontWeight: 600,
-                                            padding: '2px 7px',
-                                            borderRadius: '4px',
-                                            background: '#f1f5f9',
-                                            color: '#334155'
-                                          }}
-                                        >
-                                          {entry.customer_response}
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div style={{ fontSize: '11px', color: '#64748b' }}>
-                                      {ts.date} {ts.time} IST • By <strong>{entry.created_by_name || 'Staff'}</strong>
-                                      {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
-                                      {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
-                                    </div>
+                                    )}
+                                    {entry.customer_response && (
+                                      <span
+                                        style={{
+                                          fontSize: '11px',
+                                          fontWeight: 600,
+                                          padding: '2px 7px',
+                                          borderRadius: '4px',
+                                          background: '#f1f5f9',
+                                          color: '#334155'
+                                        }}
+                                      >
+                                        {entry.customer_response}
+                                      </span>
+                                    )}
                                   </div>
+                                  <div style={{ fontSize: '11px', color: '#64748b' }}>
+                                    {ts.date} {ts.time} IST • By <strong>{entry.created_by_name || 'Staff'}</strong>
+                                    {entry.created_by_employee_code ? ` (${entry.created_by_employee_code})` : ''}
+                                    {entry.created_by_role ? ` [${entry.created_by_role}]` : ''}
+                                  </div>
+                                </div>
 
                                   {entry.is_extension && entry.previous_promised_date && (
                                     <div style={{ fontSize: '11.5px', color: '#92400e', fontWeight: 600, marginBottom: '4px' }}>
@@ -2684,6 +2758,9 @@ export default function AdminOrdersPage() {
                                     {entry.promised_amount != null && (
                                       <span>
                                         <strong>Promised Amt (Unpaid Commitment):</strong> ₹{Number(entry.promised_amount).toFixed(2)}
+                                        {entry.promise_paid_amount > 0 && (
+                                          <> (Paid in window: ₹{Number(entry.promise_paid_amount).toFixed(2)})</>
+                                        )}
                                       </span>
                                     )}
                                     {entry.next_followup_date && (
@@ -3612,8 +3689,8 @@ export default function AdminOrdersPage() {
           </div>
         )}
 
-        {/* Record Payment Follow-up & Promise Extension Modal */}
-        {canViewPaymentFollowups && followupModal.isOpen && followupModal.order && (() => {
+        {/* Record Payment Follow-up & Promise Extension Modal (Superadmin, HR & Accounts ONLY) */}
+        {canCreateFollowups && followupModal.isOpen && followupModal.order && (() => {
           const modalOrder = followupModal.order
           const modalBalance = calculateOutstandingBalance(modalOrder)
           const modalSummary = computePaymentFollowupSummary(modalOrder)

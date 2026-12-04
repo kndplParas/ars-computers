@@ -12,7 +12,8 @@ import { INITIAL_DEMO_SERVICE_REQUESTS } from '../data/mockServiceRequests'
 import { normalizeAadhaar, validateAadhaar } from '../utils/aadhaarFormatter'
 import { classifyEnquiry, computeStaffWorkload, OPERATIONAL_WORKLOAD_ROLES } from '../utils/enquiryClassification'
 import {
-  canAccessPaymentFollowups,
+  canViewPaymentFollowups,
+  canCreatePaymentFollowups,
   computePaymentFollowupSummary,
   calculateOutstandingBalance,
   getIstDateString
@@ -3638,8 +3639,8 @@ export function AdminDataProvider({ children }) {
       customerResponse = null,
       callNotes = ''
     }) => {
-      if (!canAccessPaymentFollowups(adminUser?.role)) {
-        throw new Error('Access denied: Payment follow-up actions are restricted to Superadmin, Admin, HR, and Accounts.')
+      if (!canCreatePaymentFollowups(adminUser?.role)) {
+        throw new Error('Access denied: Creating payment follow-ups or extensions is restricted to Superadmin, HR, and Accounts.')
       }
 
       const cleanNotes = String(callNotes || '').trim()
@@ -3699,9 +3700,14 @@ export function AdminDataProvider({ children }) {
           }
 
           const existing = Array.isArray(o.order_payment_followups) ? o.order_payment_followups : []
+          const existingPayments = Array.isArray(o.order_payments) ? o.order_payments : []
+          const prevSummary = computePaymentFollowupSummary(o, existing, new Date(), existingPayments)
           const promises = existing.filter((f) => Boolean(getIstDateString(f.promised_date)))
           const prevPromise = promises.length > 0 ? promises[promises.length - 1] : null
-          const isExtension = Boolean(cleanPromisedDate && (prevPromise || entryKind === 'promise_extension'))
+          const isExtension = Boolean(
+            cleanPromisedDate &&
+              (entryKind === 'promise_extension' || (prevPromise && !prevSummary.is_latest_promise_fulfilled))
+          )
           const resolvedKind = isExtension && entryKind === 'initial_promise' ? 'promise_extension' : entryKind
 
           createdEntry = {
@@ -3729,7 +3735,7 @@ export function AdminDataProvider({ children }) {
           return {
             ...o,
             order_payment_followups: nextFollowups,
-            payment_followup_summary: computePaymentFollowupSummary(o, nextFollowups)
+            payment_followup_summary: computePaymentFollowupSummary(o, nextFollowups, new Date(), existingPayments)
           }
         })
       )
@@ -3760,7 +3766,7 @@ export function AdminDataProvider({ children }) {
           payments = []
         }
 
-        if (canAccessPaymentFollowups(adminUser?.role)) {
+        if (canViewPaymentFollowups(adminUser?.role)) {
           try {
             const { data: rpcFollowups, error: rpcFollowErr } = await supabase.rpc('get_order_payment_followups', {
               p_order_id: orderId
@@ -3812,7 +3818,7 @@ export function AdminDataProvider({ children }) {
       const order = demoOrders.find((o) => o.id === orderId)
       return {
         payments: order?.order_payments || [],
-        followups: canAccessPaymentFollowups(adminUser?.role) ? (order?.order_payment_followups || []) : [],
+        followups: canViewPaymentFollowups(adminUser?.role) ? (order?.order_payment_followups || []) : [],
         attachments: order?.order_attachments || [],
         shares: order?.order_attachment_shares || []
       }
@@ -4746,7 +4752,9 @@ export function AdminDataProvider({ children }) {
     canWriteInventory: adminUser?.role === 'superadmin' || adminUser?.role === 'inventory_staff',
     canManageStaff: adminUser?.role === 'superadmin',
     canCreateOrders: ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role),
-    canManagePaymentFollowups: canAccessPaymentFollowups(adminUser?.role),
+    canViewPaymentFollowups: canViewPaymentFollowups(adminUser?.role),
+    canCreatePaymentFollowups: canCreatePaymentFollowups(adminUser?.role),
+    canManagePaymentFollowups: canCreatePaymentFollowups(adminUser?.role),
 
     // Global
     metrics,
