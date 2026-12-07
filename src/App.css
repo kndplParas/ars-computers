@@ -14787,14 +14787,35 @@
    ARS COMPUTERS — PHASE 3A VIRTUAL CUSTOMER MANAGEMENT (CRM) STYLES
    ========================================================================== */
 
-.crm-page-wrapper {
+.crm-page-wrapper,
+.admin-page-container.crm-page-wrapper {
+  display: block;
+  width: 100%;
+  min-height: auto;
   max-width: 1400px;
   margin: 0 auto;
-  padding: 24px 16px;
+  padding: 0 0 24px;
+  background-color: transparent;
 }
 
 .crm-header-row {
   margin-bottom: 20px;
+}
+
+.crm-header-row .admin-page-title {
+  margin: 0 0 6px;
+  font-size: 1.55rem;
+  font-weight: 800;
+  color: #0f172a;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.crm-header-row .admin-page-subtitle {
+  margin: 0;
+  font-size: 0.92rem;
+  color: #64748b;
 }
 
 /* CRM Metrics Grid */

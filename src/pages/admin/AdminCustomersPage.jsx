@@ -154,7 +154,7 @@ export default function AdminCustomersPage() {
 
   return (
     <AdminLayout activeTab="customers">
-      <div className="admin-page-container crm-page-wrapper">
+      <div className="crm-page-wrapper">
         {/* Module Header */}
         <div className="admin-page-header crm-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
           <div>
