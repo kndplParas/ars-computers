@@ -12,6 +12,10 @@ import { INITIAL_DEMO_SERVICE_REQUESTS } from '../data/mockServiceRequests'
 import { normalizeAadhaar, validateAadhaar } from '../utils/aadhaarFormatter'
 import { classifyEnquiry, computeStaffWorkload, OPERATIONAL_WORKLOAD_ROLES } from '../utils/enquiryClassification'
 import {
+  resolveCustomerPhone,
+  resolveCustomerEmail
+} from '../utils/customerDispatchFormatter'
+import {
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
   computePaymentFollowupSummary,
@@ -353,20 +357,36 @@ export function AdminDataProvider({ children }) {
         setEnquiriesError(error.message || 'Failed to query customer enquiries.')
       } else {
         setEnquiriesExactCount(typeof count === 'number' ? count : (data || []).length)
-        const mapped = (data || []).map((row) => ({
-          ...row,
-          customer_name: row.name,
-          category_label: row.category_interest || 'General Hardware',
-          is_archived: Boolean(row.is_archived),
-          is_in_bin: Boolean(row.is_in_bin),
-          is_removed: Boolean(row.is_removed),
-          removal_category: row.removal_category || null,
-          removal_reason: row.removal_reason || null,
-          removed_at: row.removed_at || null,
-          removed_by: row.removed_by || null,
-          removed_by_name: row.removed_by_name || null,
-          removed_by_email: row.removed_by_email || null
-        }))
+        const mapped = (data || []).map((row) => {
+          const resolvedPhone = row.customer_phone || resolveCustomerPhone(row) || null
+          const resolvedEmail =
+            row.customer_email ||
+            resolveCustomerEmail({
+              customer_email: row.customer_email,
+              service_details: row.service_details,
+              contact_info: row.contact_info
+            }) ||
+            null
+
+          return {
+            ...row,
+            customer_name: row.name,
+            customer_phone: resolvedPhone,
+            phone: resolvedPhone,
+            customer_email: resolvedEmail,
+            email: resolvedEmail,
+            category_label: row.category_interest || 'General Hardware',
+            is_archived: Boolean(row.is_archived),
+            is_in_bin: Boolean(row.is_in_bin),
+            is_removed: Boolean(row.is_removed),
+            removal_category: row.removal_category || null,
+            removal_reason: row.removal_reason || null,
+            removed_at: row.removed_at || null,
+            removed_by: row.removed_by || null,
+            removed_by_name: row.removed_by_name || null,
+            removed_by_email: row.removed_by_email || null
+          }
+        })
         setLiveEnquiries(mapped)
         setEnquiriesError(null)
       }

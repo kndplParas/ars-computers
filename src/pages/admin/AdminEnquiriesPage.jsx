@@ -524,7 +524,8 @@ export default function AdminEnquiriesPage() {
 
       const customerName = item.customer_name || item.name || ''
       const enquiryNumber = item.enquiry_number || ''
-      const rawPhone = item.phone || ''
+      const rawPhone = resolveCustomerPhone(item) || item.customer_phone || item.phone || ''
+      const rawEmail = resolveCustomerEmail(item) || item.customer_email || item.email || ''
       const rawContact = item.contact_info || ''
       const phoneDigits = rawPhone.replace(/\D/g, '')
       const contactDigits = rawContact.replace(/\D/g, '')
@@ -547,8 +548,8 @@ export default function AdminEnquiriesPage() {
         matchesEnquiryNumber ||
         item.id.toLowerCase().includes(cleanQ) ||
         customerName.toLowerCase().includes(q) ||
-        (item.company && item.company.toLowerCase().includes(q)) ||
-        (item.email && item.email.toLowerCase().includes(q)) ||
+        item.company && item.company.toLowerCase().includes(q) ||
+        (rawEmail && rawEmail.toLowerCase().includes(q)) ||
         matchesPhoneDigits ||
         (rawPhone && rawPhone.toLowerCase().includes(q)) ||
         (rawContact && rawContact.toLowerCase().includes(q)) ||
@@ -1832,8 +1833,8 @@ export default function AdminEnquiriesPage() {
     const sd = enq.service_details || {}
     return {
       customer_name: enq.customer_name || enq.name || '',
-      customer_phone: enq.customer_phone || enq.phone || (enq.contact_info && !enq.contact_info.includes('@') ? enq.contact_info.trim() : ''),
-      customer_email: enq.customer_email || enq.email || (enq.contact_info && enq.contact_info.includes('@') ? enq.contact_info.trim() : ''),
+      customer_phone: resolveCustomerPhone(enq) || '',
+      customer_email: resolveCustomerEmail(enq) || '',
       company: enq.company || '',
       customer_address: enq.customer_address || enq.address || '',
       category_interest: enq.category_interest || 'General / Other',
@@ -3073,16 +3074,24 @@ export default function AdminEnquiriesPage() {
                         <div className="customer-cell-wrap">
                           <strong className="customer-name-text">{customerName}</strong>
                           <span className="customer-company-text">{enq.company || 'Direct Client'}</span>
-                          {enq.phone && (
-                            <span className="customer-contact-text" title={enq.phone}>
-                              📞 {enq.phone}
-                            </span>
-                          )}
-                          {!enq.phone && enq.contact_info && (
-                            <span className="customer-contact-text" title={enq.contact_info}>
-                              📱 {enq.contact_info}
-                            </span>
-                          )}
+                          {(() => {
+                            const displayPhone = resolveCustomerPhone(enq)
+                            if (displayPhone) {
+                              return (
+                                <span className="customer-contact-text" title={displayPhone}>
+                                  📞 {displayPhone}
+                                </span>
+                              )
+                            }
+                            if (enq.contact_info) {
+                              return (
+                                <span className="customer-contact-text" title={enq.contact_info}>
+                                  📱 {enq.contact_info}
+                                </span>
+                              )
+                            }
+                            return null
+                          })()}
                         </div>
                       </td>
 
@@ -3501,7 +3510,7 @@ export default function AdminEnquiriesPage() {
               const sm = parseServiceEnquiry(enq)
 
               // Customer phone and communication resolution
-              const rawCustPhone = enq.phone || resolveCustomerPhone(enq) || (enq.contact_info && !enq.contact_info.includes('@') ? enq.contact_info.trim() : null)
+              const rawCustPhone = resolveCustomerPhone(enq) || enq.phone || (enq.contact_info && !enq.contact_info.includes('@') ? enq.contact_info.trim() : null)
               const cleanCustPhone = rawCustPhone && rawCustPhone.trim() !== '' && !['-', 'n/a', 'none'].includes(rawCustPhone.trim().toLowerCase()) ? rawCustPhone.trim() : null
               const telHref = cleanCustPhone ? `tel:${cleanCustPhone.replace(/[^+\d]/g, '')}` : null
               const customerWhatsAppUrl = buildCustomerWhatsAppUrl(enq)
@@ -3807,9 +3816,9 @@ export default function AdminEnquiriesPage() {
         const companyName = (selectedEnquiry.company && selectedEnquiry.company.trim() !== '' && !['not specified', 'n/a', 'none', '-'].includes(selectedEnquiry.company.trim().toLowerCase()))
           ? selectedEnquiry.company.trim()
           : null
-        const rawPhone = selectedEnquiry.phone || (!selectedEnquiry.contact_info?.includes('@') && selectedEnquiry.contact_info ? selectedEnquiry.contact_info.trim() : null)
+        const rawPhone = resolveCustomerPhone(selectedEnquiry)
         const phone = rawPhone && rawPhone.trim() !== '' && !['-', 'n/a', 'none'].includes(rawPhone.trim().toLowerCase()) ? rawPhone.trim() : null
-        const rawEmail = selectedEnquiry.email || (selectedEnquiry.contact_info?.includes('@') ? selectedEnquiry.contact_info.trim() : null)
+        const rawEmail = resolveCustomerEmail(selectedEnquiry)
         const email = rawEmail && rawEmail.trim() !== '' && rawEmail.includes('@') ? rawEmail.trim() : null
         const requirement = selectedEnquiry.service_requested || selectedEnquiry.category_interest || 'General'
         const isWorkable = !['completion_requested', 'rejection_requested', 'rejected', 'closed', 'in_bin', 'returned_for_rework'].includes(selectedEnquiry.status) &&
