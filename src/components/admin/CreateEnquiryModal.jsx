@@ -4,6 +4,12 @@ import { useAdminAuth } from '../../context/adminAuthContext'
 import DuplicateCustomerSuggestionPanel from './DuplicateCustomerSuggestionPanel'
 import { aggregateCustomers, normalizeIndianPhone10Digit } from '../../utils/customerCrmAggregator'
 import {
+  RECEIVED_ITEM_CONDITIONS,
+  createEmptyReceivedItemRow,
+  validateReceivedItemRows,
+  generateReceivedItemsClientToken
+} from '../../utils/enquiryReceivedItemsHelper'
+import {
   SERVICE_CATEGORIES,
   SERVICE_CATEGORY_GROUPS,
   CUSTOMER_TYPES,
@@ -85,7 +91,12 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
   const [siteAddress, setSiteAddress] = useState('')
   const [preferredVisitDate, setPreferredVisitDate] = useState('')
 
-  // 5. Attachment
+  // 5. Items Received from Customer
+  const [receivedItems, setReceivedItems] = useState([])
+  const [receivedItemErrors, setReceivedItemErrors] = useState([])
+  const receivedItemsClientTokenRef = useRef(generateReceivedItemsClientToken())
+
+  // 6. Attachment
   const [attachmentFile, setAttachmentFile] = useState(null)
   const [attachmentPreview, setAttachmentPreview] = useState(null)
 
@@ -155,6 +166,9 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     setServiceLocation('In-shop')
     setSiteAddress('')
     setPreferredVisitDate('')
+    setReceivedItems([])
+    setReceivedItemErrors([])
+    receivedItemsClientTokenRef.current = generateReceivedItemsClientToken()
     setAttachmentFile(null)
     setAttachmentPreview(null)
     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -166,6 +180,36 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     resetForm()
     onClose()
   }, [resetForm, onClose])
+
+  const handleAddReceivedItem = () => {
+    setReceivedItems((prev) => [...prev, createEmptyReceivedItemRow()])
+  }
+
+  const handleRemoveReceivedItem = (localId) => {
+    setReceivedItems((prev) => {
+      const idx = prev.findIndex((item) => item.localId === localId)
+      if (idx !== -1) {
+        setReceivedItemErrors((errs) => errs.filter((_, i) => i !== idx))
+      }
+      return prev.filter((item) => item.localId !== localId)
+    })
+  }
+
+  const handleReceivedItemChange = (localId, field, value) => {
+    setReceivedItems((prev) =>
+      prev.map((item, idx) => {
+        if (item.localId !== localId) return item
+        setReceivedItemErrors((errs) => {
+          if (!errs[idx] || !errs[idx][field]) return errs
+          const copy = [...errs]
+          copy[idx] = { ...copy[idx] }
+          delete copy[idx][field]
+          return copy
+        })
+        return { ...item, [field]: value }
+      })
+    )
+  }
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0]
@@ -241,6 +285,13 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
 
     if (serviceLocation === 'On-site' && (!siteAddress || siteAddress.trim().length < 5)) {
       setFormError('Please provide your complete site address for on-site engineer visit.')
+      return
+    }
+
+    const riValidation = validateReceivedItemRows(receivedItems)
+    if (!riValidation.valid) {
+      setReceivedItemErrors(riValidation.rowErrors || [])
+      setFormError(riValidation.formError || 'Please fix the highlighted fields in Items Received from Customer.')
       return
     }
 
@@ -373,7 +424,9 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
           service_location: serviceLocation,
           enquiry_type: 'service_request',
           service_requested: `Service: ${categoryInterest} (${requestType})`,
-          service_details: serviceDetailsPayload
+          service_details: serviceDetailsPayload,
+          received_items: riValidation.normalizedItems,
+          received_items_client_token: receivedItemsClientTokenRef.current
         })
 
         if (typeof onEnquiryCreated === 'function') {
@@ -1150,11 +1203,190 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
               </div>
             </div>
 
-            {/* 5. Attachment & Submit */}
+            {/* 5. Items Received from Customer */}
+            <div className="service-form-section" style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '20px', marginBottom: '20px' }}>
+              <div className="service-section-header" style={{ marginBottom: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+                <div>
+                  <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>5</span>
+                    Items Received from Customer
+                  </h4>
+                  <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>
+                    Record the physical device and every accessory handed over by the customer (e.g. Laptop, Charger, Bag, Power Cable, Pendrive).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="create-enquiry-add-received-item-btn"
+                  className="btn-outline btn-sm"
+                  onClick={handleAddReceivedItem}
+                  disabled={isSubmitting || isInventoryStaff || receivedItems.length >= 50}
+                  style={{ fontWeight: 600, fontSize: '0.82rem', padding: '6px 12px', whiteSpace: 'nowrap' }}
+                >
+                  ➕ Add Item
+                </button>
+              </div>
+
+              {receivedItems.length === 0 ? (
+                <div
+                  data-testid="create-enquiry-no-received-items"
+                  style={{
+                    padding: '14px 16px',
+                    background: '#f8fafc',
+                    border: '1px dashed #cbd5e1',
+                    borderRadius: '8px',
+                    fontSize: '0.84rem',
+                    color: '#64748b'
+                  }}
+                >
+                  <strong>No items recorded yet.</strong> Leave empty if no physical items were handed over, or click <strong>+ Add Item</strong> to log devices and accessories.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {receivedItems.map((row, idx) => {
+                    const rowErr = receivedItemErrors[idx] || {}
+                    return (
+                      <div
+                        key={row.localId}
+                        style={{
+                          padding: '12px',
+                          background: '#f8fafc',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '8px'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
+                            Received Item #{idx + 1}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveReceivedItem(row.localId)}
+                            disabled={isSubmitting}
+                            style={{
+                              background: '#fee2e2',
+                              border: '1px solid #fecaca',
+                              borderRadius: '6px',
+                              color: '#991b1b',
+                              padding: '3px 9px',
+                              fontSize: '0.75rem',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            ✕ Remove
+                          </button>
+                        </div>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px' }}>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
+                              Item Name <span style={{ color: '#ef4444' }}>*</span>
+                            </label>
+                            <input
+                              type="text"
+                              className="admin-input"
+                              value={row.item_name}
+                              onChange={(e) => handleReceivedItemChange(row.localId, 'item_name', e.target.value)}
+                              placeholder="e.g. Laptop, Charger, Bag, Pendrive"
+                              disabled={isSubmitting}
+                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.item_name ? '#ef4444' : undefined }}
+                            />
+                            {rowErr.item_name && (
+                              <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.item_name}</span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
+                              Quantity <span style={{ color: '#ef4444' }}>*</span>
+                            </label>
+                            <input
+                              type="number"
+                              min="1"
+                              max="1000"
+                              step="1"
+                              className="admin-input"
+                              value={row.quantity}
+                              onChange={(e) => handleReceivedItemChange(row.localId, 'quantity', e.target.value === '' ? '' : Number(e.target.value))}
+                              disabled={isSubmitting}
+                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.quantity ? '#ef4444' : undefined }}
+                            />
+                            {rowErr.quantity && (
+                              <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.quantity}</span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
+                              Condition <span style={{ color: '#ef4444' }}>*</span>
+                            </label>
+                            <select
+                              className="admin-select"
+                              value={row.condition}
+                              onChange={(e) => handleReceivedItemChange(row.localId, 'condition', e.target.value)}
+                              disabled={isSubmitting}
+                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.condition ? '#ef4444' : undefined }}
+                            >
+                              {RECEIVED_ITEM_CONDITIONS.map((cond) => (
+                                <option key={cond} value={cond}>
+                                  {cond}
+                                </option>
+                              ))}
+                            </select>
+                            {rowErr.condition && (
+                              <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.condition}</span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
+                              Serial / ID Details
+                            </label>
+                            <input
+                              type="text"
+                              className="admin-input"
+                              value={row.serial_or_identifier}
+                              onChange={(e) => handleReceivedItemChange(row.localId, 'serial_or_identifier', e.target.value)}
+                              placeholder="Optional S/N, color, sticker"
+                              disabled={isSubmitting}
+                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.serial_or_identifier ? '#ef4444' : undefined }}
+                            />
+                            {rowErr.serial_or_identifier && (
+                              <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.serial_or_identifier}</span>
+                            )}
+                          </div>
+
+                          <div>
+                            <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
+                              Remarks
+                            </label>
+                            <input
+                              type="text"
+                              className="admin-input"
+                              value={row.remarks}
+                              onChange={(e) => handleReceivedItemChange(row.localId, 'remarks', e.target.value)}
+                              placeholder="Optional scratches, notes"
+                              disabled={isSubmitting}
+                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.remarks ? '#ef4444' : undefined }}
+                            />
+                            {rowErr.remarks && (
+                              <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.remarks}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 6. Attachment & Submit */}
             <div className="service-form-section" style={{ paddingBottom: '10px' }}>
               <div className="service-section-header" style={{ marginBottom: '14px' }}>
                 <h4 className="service-form-section-title" style={{ fontSize: '1rem', fontWeight: 700, color: '#0f172a', margin: '0 0 4px 0', display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>5</span>
+                  <span className="section-num" style={{ width: '22px', height: '22px', borderRadius: '50%', background: '#0284c7', color: '#ffffff', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.75rem', fontWeight: 700 }}>6</span>
                   Attachment &amp; Submit
                 </h4>
                 <p className="service-section-subtitle" style={{ fontSize: '0.8rem', color: '#64748b', margin: '0 0 0 30px' }}>

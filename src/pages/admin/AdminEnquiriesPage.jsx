@@ -19,6 +19,7 @@ import {
 } from '../../utils/customerDispatchFormatter'
 import CustomerEmailModal from '../../components/admin/CustomerEmailModal'
 import CreateEnquiryModal from '../../components/admin/CreateEnquiryModal'
+import EnquiryReceivedItemsSection from '../../components/admin/EnquiryReceivedItemsSection'
 import { normalizeIndianPhone10Digit } from '../../utils/customerCrmAggregator'
 import { SERVICE_CATEGORY_GROUPS } from '../../data/mockServiceRequests'
 import {
@@ -5208,6 +5209,12 @@ export default function AdminEnquiriesPage() {
                     )}
                   </div>
                 </div>
+
+                <EnquiryReceivedItemsSection
+                  enquiry={selectedEnquiry}
+                  onItemsMutated={() => reloadActivities && reloadActivities(selectedEnquiry.id)}
+                  onNotify={showNotification}
+                />
 
                 {/* Section: Assigned Employee / Engineer */}
                 <div

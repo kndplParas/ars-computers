@@ -18,6 +18,13 @@ import {
   buildAdminEnquiryDetailsPatch
 } from '../utils/customerDispatchFormatter'
 import {
+  RECEIVED_ITEMS_ALLOWED_ROLES,
+  validateReceivedItemRows,
+  normalizeReceivedItemsResponse,
+  buildReceivedItemsPostgrestError,
+  generateReceivedItemsClientToken
+} from '../utils/enquiryReceivedItemsHelper'
+import {
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
   computePaymentFollowupSummary,
@@ -1231,10 +1238,17 @@ export function AdminDataProvider({ children }) {
       service_location,
       enquiry_type = 'service_request',
       service_requested,
-      service_details
+      service_details,
+      received_items = [],
+      received_items_client_token = null
     }) => {
       if (!['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role)) {
         throw new Error('Access denied: Authorized staff privileges required to log customer enquiries.')
+      }
+
+      const itemsValidation = validateReceivedItemRows(received_items)
+      if (!itemsValidation.valid) {
+        throw new Error(itemsValidation.formError || 'Invalid received items entered.')
       }
 
       const cleanName = (customer_name || '').trim()
@@ -1294,6 +1308,17 @@ export function AdminDataProvider({ children }) {
           }
         }
 
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -1331,6 +1356,27 @@ export function AdminDataProvider({ children }) {
       }
 
       setDemoEnquiries((prev) => [newEnquiry, ...prev])
+      if (itemsValidation.normalizedItems.length > 0) {
+        try {
+          const nowIso = new Date().toISOString()
+          const demoRows = itemsValidation.normalizedItems.map((it, idx) => ({
+            id: `demo-ri-${Date.now()}-${idx}`,
+            enquiry_id: generatedId,
+            item_group_id: `demo-rig-${Date.now()}-${idx}`,
+            supersedes_item_id: null,
+            action_type: 'ADDED',
+            sequence_no: idx + 1,
+            ...it,
+            recorded_by: adminUser?.id || 'demo-admin',
+            recorded_by_name: adminUser?.fullName || 'Staff',
+            recorded_by_role: adminUser?.role || 'superadmin',
+            recorded_at: nowIso
+          }))
+          sessionStorage.setItem(`ars_demo_ri_${generatedId}`, JSON.stringify(demoRows))
+        } catch (storageErr) {
+          console.warn('Failed to save demo received items:', storageErr)
+        }
+      }
       try {
         const raw = localStorage.getItem('ars_admin_demo_enquiries_v1')
         const existing = raw ? JSON.parse(raw) : []
@@ -1362,6 +1408,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -1463,6 +1520,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -1747,6 +1815,17 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -1784,6 +1863,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -1866,6 +1956,165 @@ export function AdminDataProvider({ children }) {
     [isLiveDatabase, adminUser]
   )
 
+  // Fetch Received Items & Accessories Register for an enquiry
+  const fetchEnquiryReceivedItems = useCallback(
+    async (enquiryId) => {
+      const role = (adminUser?.role || '').toLowerCase()
+      if (!RECEIVED_ITEMS_ALLOWED_ROLES.includes(role)) {
+        return normalizeReceivedItemsResponse(null, enquiryId)
+      }
+
+      if (isLiveDatabase && supabase) {
+        const { data, error } = await supabase.rpc('get_enquiry_received_items', {
+          p_enquiry_id: enquiryId
+        })
+        if (error) {
+          throw buildReceivedItemsPostgrestError(error, 'load')
+        }
+        return normalizeReceivedItemsResponse(data, enquiryId)
+      }
+
+      // Demo fallback
+      try {
+        const raw = sessionStorage.getItem(`ars_demo_ri_${enquiryId}`)
+        const history = raw ? JSON.parse(raw) : []
+        const activeItems = history.filter(
+          (row) =>
+            row.action_type !== 'REMOVED' &&
+            !history.some((other) => other.supersedes_item_id === row.id)
+        )
+        return normalizeReceivedItemsResponse(
+          { enquiry_id: enquiryId, has_record: history.length > 0, active_items: activeItems, history },
+          enquiryId
+        )
+      } catch {
+        return normalizeReceivedItemsResponse(null, enquiryId)
+      }
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const recordEnquiryReceivedItems = useCallback(
+    async ({ enquiryId, items, clientToken = null }) => {
+      const role = (adminUser?.role || '').toLowerCase()
+      if (!RECEIVED_ITEMS_ALLOWED_ROLES.includes(role)) {
+        throw new Error('Access denied: Recording received items is restricted to authorized administrative staff.')
+      }
+
+      const validation = validateReceivedItemRows(items)
+      if (!validation.valid || validation.normalizedItems.length === 0) {
+        throw new Error(validation.formError || 'At least one valid received item is required.')
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('record_enquiry_received_items', {
+          p_enquiry_id: enquiryId,
+          p_items: validation.normalizedItems,
+          p_client_token: clientToken || generateReceivedItemsClientToken()
+        })
+        if (error) {
+          throw buildReceivedItemsPostgrestError(error, 'record')
+        }
+        return normalizeReceivedItemsResponse(data, enquiryId)
+      }
+
+      // Demo fallback
+      const raw = sessionStorage.getItem(`ars_demo_ri_${enquiryId}`)
+      const existing = raw ? JSON.parse(raw) : []
+      const nowIso = new Date().toISOString()
+      let seq = existing.reduce((max, r) => Math.max(max, r.sequence_no || 0), 0)
+      const appended = validation.normalizedItems.map((it) => {
+        seq += 1
+        return {
+          id: `demo-ri-${Date.now()}-${seq}`,
+          enquiry_id: enquiryId,
+          item_group_id: `demo-rig-${Date.now()}-${seq}`,
+          supersedes_item_id: null,
+          action_type: 'ADDED',
+          sequence_no: seq,
+          ...it,
+          recorded_by: adminUser?.id || 'demo-admin',
+          recorded_by_name: adminUser?.fullName || 'Staff',
+          recorded_by_role: adminUser?.role || 'superadmin',
+          recorded_at: nowIso
+        }
+      })
+      const nextHistory = [...existing, ...appended]
+      sessionStorage.setItem(`ars_demo_ri_${enquiryId}`, JSON.stringify(nextHistory))
+      return fetchEnquiryReceivedItems(enquiryId)
+    },
+    [isLiveDatabase, adminUser, fetchEnquiryReceivedItems]
+  )
+
+  const correctEnquiryReceivedItem = useCallback(
+    async ({
+      enquiryId,
+      targetItemId,
+      action = 'CORRECTED',
+      item_name = null,
+      quantity = null,
+      condition = null,
+      serial_or_identifier = null,
+      remarks = null,
+      reason = null,
+      clientToken = null
+    }) => {
+      const role = (adminUser?.role || '').toLowerCase()
+      if (!RECEIVED_ITEMS_ALLOWED_ROLES.includes(role)) {
+        throw new Error('Access denied: Modifying received items is restricted to authorized administrative staff.')
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('correct_enquiry_received_item', {
+          p_enquiry_id: enquiryId,
+          p_target_item_id: targetItemId,
+          p_action: action,
+          p_item_name: item_name,
+          p_quantity: quantity,
+          p_condition: condition,
+          p_serial_or_identifier: serial_or_identifier,
+          p_remarks: remarks,
+          p_reason: reason,
+          p_client_token: clientToken || generateReceivedItemsClientToken()
+        })
+        if (error) {
+          throw buildReceivedItemsPostgrestError(error, 'update')
+        }
+        return normalizeReceivedItemsResponse(data, enquiryId)
+      }
+
+      // Demo fallback
+      const raw = sessionStorage.getItem(`ars_demo_ri_${enquiryId}`)
+      const existing = raw ? JSON.parse(raw) : []
+      const target = existing.find((r) => r.id === targetItemId)
+      if (!target) throw new Error('Target received item record not found.')
+      const seq = existing.reduce((max, r) => Math.max(max, r.sequence_no || 0), 0) + 1
+      const nextRow = {
+        ...target,
+        id: `demo-ri-${Date.now()}-${seq}`,
+        supersedes_item_id: targetItemId,
+        action_type: action,
+        sequence_no: seq,
+        item_name: action === 'REMOVED' ? target.item_name : item_name || target.item_name,
+        quantity: action === 'REMOVED' ? target.quantity : quantity || target.quantity,
+        condition: action === 'REMOVED' ? target.condition : condition || target.condition,
+        serial_or_identifier:
+          action === 'REMOVED' ? target.serial_or_identifier : serial_or_identifier,
+        remarks: action === 'REMOVED' ? target.remarks : remarks,
+        correction_reason: reason || null,
+        recorded_by: adminUser?.id || 'demo-admin',
+        recorded_by_name: adminUser?.fullName || 'Staff',
+        recorded_by_role: adminUser?.role || 'superadmin',
+        recorded_at: new Date().toISOString()
+      }
+      sessionStorage.setItem(`ars_demo_ri_${enquiryId}`, JSON.stringify([...existing, nextRow]))
+      return fetchEnquiryReceivedItems(enquiryId)
+    },
+    [isLiveDatabase, adminUser, fetchEnquiryReceivedItems]
+  )
+
   // 7. Fetch Activity History for an Enquiry (All Active Admins)
   const fetchEnquiryActivities = useCallback(
     async (enquiryId) => {
@@ -1901,6 +2150,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -1945,6 +2205,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -1999,6 +2270,17 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -2035,6 +2317,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -2086,6 +2379,17 @@ export function AdminDataProvider({ children }) {
           p_reason: cleanReason
         })
         if (error) throw error
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -2155,6 +2459,17 @@ export function AdminDataProvider({ children }) {
           p_reason: reason
         })
         if (error) throw error
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -2543,6 +2858,17 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
+
         await loadAdminEnquiries()
         return data
       }
@@ -2605,6 +2931,17 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
+
+        if (newId && itemsValidation.normalizedItems.length > 0) {
+          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
+            p_enquiry_id: newId,
+            p_items: itemsValidation.normalizedItems,
+            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
+          })
+          if (receivedItemsErr) {
+            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
+          }
+        }
 
         await loadAdminEnquiries()
         return data
@@ -4971,6 +5308,9 @@ export function AdminDataProvider({ children }) {
     removeCurrentMonthEnquiry,
     restoreRemovedEnquiry,
     fetchEnquiryActivities,
+    fetchEnquiryReceivedItems,
+    recordEnquiryReceivedItems,
+    correctEnquiryReceivedItem,
 
     // Enquiry Employee Assignment (Phase 4)
     selfAssignEnquiry,

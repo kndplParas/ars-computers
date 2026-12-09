@@ -1,0 +1,182 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import {
+  RECEIVED_ITEM_CONDITIONS,
+  createEmptyReceivedItemRow,
+  validateSingleReceivedItem,
+  validateReceivedItemRows,
+  canViewEnquiryReceivedItems,
+  canEditEnquiryReceivedItems,
+  normalizeReceivedItemsResponse,
+  buildReceivedItemsPostgrestError,
+  generateReceivedItemsClientToken
+} from '../src/utils/enquiryReceivedItemsHelper.js'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const repoRoot = path.resolve(__dirname, '..')
+
+const migrationSql = fs.readFileSync(
+  path.join(repoRoot, 'supabase/migrations/20261209000001_enquiry_received_items.sql'),
+  'utf8'
+)
+const createModalSource = fs.readFileSync(
+  path.join(repoRoot, 'src/components/admin/CreateEnquiryModal.jsx'),
+  'utf8'
+)
+const detailsSectionSource = fs.readFileSync(
+  path.join(repoRoot, 'src/components/admin/EnquiryReceivedItemsSection.jsx'),
+  'utf8'
+)
+const providerSource = fs.readFileSync(
+  path.join(repoRoot, 'src/context/AdminDataProvider.jsx'),
+  'utf8'
+)
+
+test('1. Multiple items and custom item names (including main device) validate cleanly', () => {
+  const items = [
+    { item_name: 'Dell Latitude Laptop', quantity: 1, condition: 'Working', serial_or_identifier: 'SN-DL-991', remarks: 'Scratches on lid' },
+    { item_name: '65W USB-C Charger', quantity: 1, condition: 'Working', serial_or_identifier: '', remarks: '' },
+    { item_name: 'Custom SanDisk 32GB USB Pendrive', quantity: 2, condition: 'Not Tested', serial_or_identifier: 'Red/Black', remarks: 'Customer data backup drive' }
+  ]
+  const res = validateReceivedItemRows(items)
+  assert.equal(res.valid, true)
+  assert.equal(res.normalizedItems.length, 3)
+  assert.equal(res.normalizedItems[0].item_name, 'Dell Latitude Laptop')
+  assert.equal(res.normalizedItems[2].quantity, 2)
+  assert.equal(res.normalizedItems[2].condition, 'Not Tested')
+})
+
+test('2. Quantity and condition validation rejects invalid inputs', () => {
+  assert.deepEqual(RECEIVED_ITEM_CONDITIONS, ['Working', 'Damaged', 'Not Tested'])
+
+  const zeroQty = validateSingleReceivedItem({ item_name: 'Charger', quantity: 0, condition: 'Working' })
+  assert.equal(zeroQty.valid, false)
+  assert.ok(zeroQty.errors.quantity)
+
+  const floatQty = validateSingleReceivedItem({ item_name: 'Charger', quantity: 1.5, condition: 'Working' })
+  assert.equal(floatQty.valid, false)
+  assert.ok(floatQty.errors.quantity)
+
+  const badCond = validateSingleReceivedItem({ item_name: 'Charger', quantity: 1, condition: 'Broken' })
+  assert.equal(badCond.valid, false)
+  assert.ok(badCond.errors.condition)
+
+  const emptyName = validateSingleReceivedItem({ item_name: '   ', quantity: 1, condition: 'Damaged' })
+  assert.equal(emptyName.valid, false)
+  assert.ok(emptyName.errors.item_name)
+})
+
+test('3. Empty state for old enquiries returns has_record=false without fabricating items', () => {
+  const oldEnquiryState = normalizeReceivedItemsResponse(null, 'enq-old-1')
+  assert.equal(oldEnquiryState.has_record, false)
+  assert.deepEqual(oldEnquiryState.active_items, [])
+  assert.deepEqual(oldEnquiryState.history, [])
+  assert.match(detailsSectionSource, /Not recorded/)
+})
+
+test('4. Audit history and response normalization preserve corrections and removals', () => {
+  const simulatedRpcPayload = {
+    enquiry_id: 'enq-100',
+    has_record: true,
+    active_items: [
+      {
+        id: 'item-v2',
+        item_group_id: 'grp-1',
+        supersedes_item_id: 'item-v1',
+        action_type: 'CORRECTED',
+        sequence_no: 2,
+        item_name: 'HP 65W Original Charger',
+        quantity: 1,
+        condition: 'Damaged',
+        recorded_by_name: 'Ankit',
+        recorded_by_role: 'superadmin',
+        recorded_at: '2026-12-09T10:05:00Z'
+      }
+    ],
+    history: [
+      { id: 'item-v1', action_type: 'ADDED', sequence_no: 1, item_name: 'HP Charger', quantity: 1, condition: 'Working' },
+      { id: 'item-v2', action_type: 'CORRECTED', sequence_no: 2, item_name: 'HP 65W Original Charger', quantity: 1, condition: 'Damaged' }
+    ]
+  }
+
+  const normalized = normalizeReceivedItemsResponse(simulatedRpcPayload, 'enq-100')
+  assert.equal(normalized.has_record, true)
+  assert.equal(normalized.active_items.length, 1)
+  assert.equal(normalized.history.length, 2)
+  assert.equal(normalized.active_items[0].action_type, 'CORRECTED')
+})
+
+test('5. Role permissions, engineer scope, and completed/closed/rejected protections match ARS security', () => {
+  const openAssigned = { id: 'e1', status: 'in_progress', assigned_employee_id: 'eng-1', is_in_bin: false, is_removed: false }
+  const openOtherEng = { id: 'e2', status: 'in_progress', assigned_employee_id: 'eng-2', is_in_bin: false, is_removed: false }
+  const newUnassigned = { id: 'e3', status: 'new', assigned_employee_id: null, is_in_bin: false, is_removed: false }
+  const completedEnq = { id: 'e4', status: 'completed', completion_approved_at: '2026-12-01T00:00:00Z', is_in_bin: false, is_removed: false }
+  const rejectedEnq = { id: 'e5', status: 'rejected', is_in_bin: false, is_removed: false }
+
+  const inventoryUser = { id: 'inv-1', role: 'inventory_staff' }
+  const engineerUser = { id: 'eng-1', role: 'engineer' }
+  const adminUser = { id: 'adm-1', role: 'admin' }
+  const superadminUser = { id: 'sup-1', role: 'superadmin' }
+
+  // Inventory staff denied
+  assert.equal(canViewEnquiryReceivedItems(inventoryUser, openAssigned), false)
+  assert.equal(canEditEnquiryReceivedItems(inventoryUser, openAssigned), false)
+
+  // Engineer scope enforced
+  assert.equal(canViewEnquiryReceivedItems(engineerUser, openAssigned), true)
+  assert.equal(canEditEnquiryReceivedItems(engineerUser, openAssigned), true)
+  assert.equal(canViewEnquiryReceivedItems(engineerUser, newUnassigned), true)
+  assert.equal(canViewEnquiryReceivedItems(engineerUser, openOtherEng), false)
+  assert.equal(canEditEnquiryReceivedItems(engineerUser, openOtherEng), false)
+
+  // Completed / rejected: viewable by admin, editable ONLY by superadmin
+  assert.equal(canViewEnquiryReceivedItems(adminUser, completedEnq), true)
+  assert.equal(canEditEnquiryReceivedItems(adminUser, completedEnq), false)
+  assert.equal(canEditEnquiryReceivedItems(adminUser, rejectedEnq), false)
+  assert.equal(canEditEnquiryReceivedItems(superadminUser, completedEnq), true)
+  assert.equal(canEditEnquiryReceivedItems(superadminUser, rejectedEnq), true)
+})
+
+test('6. Duplicate submission prevention & PostgREST error helper work reliably', () => {
+  const t1 = generateReceivedItemsClientToken()
+  const t2 = generateReceivedItemsClientToken()
+  assert.notEqual(t1, t2)
+  assert.match(t1, /^[0-9a-f-]{36}$/i)
+
+  const err = buildReceivedItemsPostgrestError({
+    code: 'PGRST202',
+    message: 'Could not find the function public.record_enquiry_received_items'
+  })
+  assert.match(err.message, /20261209000001_enquiry_received_items\.sql/)
+
+  const emptyRow = createEmptyReceivedItemRow()
+  assert.equal(emptyRow.quantity, 1)
+  assert.equal(emptyRow.condition, 'Working')
+})
+
+test('7. Migration SQL enforces append-only immutability, RLS, SECURITY DEFINER RPCs, and preserves existing activity types', () => {
+  assert.match(migrationSql, /CREATE TABLE IF NOT EXISTS public\.enquiry_received_items/)
+  assert.match(migrationSql, /BEFORE UPDATE OR DELETE ON public\.enquiry_received_items/)
+  assert.match(migrationSql, /BEFORE TRUNCATE ON public\.enquiry_received_items/)
+  assert.match(migrationSql, /REVOKE ALL ON TABLE public\.enquiry_received_items FROM PUBLIC, anon, authenticated/)
+  assert.match(migrationSql, /SECURITY DEFINER/)
+  assert.match(migrationSql, /SET search_path TO 'pg_catalog', 'public'/)
+  assert.match(migrationSql, /'RECEIVED_ITEMS_RECORDED'/)
+  assert.match(migrationSql, /'RECEIVED_ITEM_CORRECTED'/)
+  assert.match(migrationSql, /'RECEIVED_ITEM_REMOVED'/)
+  assert.match(migrationSql, /'ATTACHMENT_MARKED_CUSTOMER_SHAREABLE'/)
+  assert.match(migrationSql, /NOTIFY pgrst, 'reload schema';/)
+})
+
+test('8. CreateEnquiryModal and AdminDataProvider wire Items Received from Customer without touching public form', () => {
+  assert.match(createModalSource, /Items Received from Customer/)
+  assert.match(createModalSource, /received_items:\s*riValidation\.normalizedItems/)
+  assert.match(createModalSource, /received_items_client_token/)
+  assert.match(providerSource, /record_enquiry_received_items/)
+  assert.match(providerSource, /get_enquiry_received_items/)
+  assert.match(providerSource, /correct_enquiry_received_item/)
+})
