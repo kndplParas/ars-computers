@@ -1239,3 +1239,80 @@ export function buildCustomerEmailUrl(record, optionalSubject, optionalBody) {
 
   return `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
 }
+
+/**
+ * Normalizes a raw Supabase `enquiries` row for admin UI consumption.
+ * Prioritizes `customer_phone` / `customer_email` over legacy `phone` / `email`
+ * and falls back to `service_details` / `contact_info` so updated numbers
+ * always survive reload.
+ */
+export function normalizeAdminEnquiryRow(row) {
+  if (!row || typeof row !== 'object') return row
+
+  const resolvedPhone = row.customer_phone || resolveCustomerPhone(row) || null
+  const resolvedEmail =
+    row.customer_email ||
+    resolveCustomerEmail({
+      customer_email: row.customer_email,
+      service_details: row.service_details,
+      contact_info: row.contact_info
+    }) ||
+    null
+
+  return {
+    ...row,
+    customer_name: row.name,
+    customer_phone: resolvedPhone,
+    phone: resolvedPhone,
+    customer_email: resolvedEmail,
+    email: resolvedEmail,
+    category_label: row.category_interest || 'General Hardware',
+    is_archived: Boolean(row.is_archived),
+    is_in_bin: Boolean(row.is_in_bin),
+    is_removed: Boolean(row.is_removed),
+    removal_category: row.removal_category || null,
+    removal_reason: row.removal_reason || null,
+    removed_at: row.removed_at || null,
+    removed_by: row.removed_by || null,
+    removed_by_name: row.removed_by_name || null,
+    removed_by_email: row.removed_by_email || null
+  }
+}
+
+/**
+ * Builds the `update_enquiry_details` RPC payload immediately after
+ * `create_customer_enquiry` so `customer_phone` and `customer_email` are
+ * explicitly persisted and `contact_info` is never overwritten with "Not Provided".
+ */
+export function buildAdminEnquiryDetailsPatch({
+  enquiryId,
+  phone,
+  email,
+  contact_info,
+  company,
+  address,
+  service_requested,
+  enquiry_type = 'service_request',
+  service_details
+}) {
+  const resolvedPhone =
+    phone ||
+    resolveCustomerPhone({ phone, contact_info, service_details }) ||
+    null
+  const resolvedEmail =
+    email ||
+    resolveCustomerEmail({ email, contact_info, service_details }) ||
+    null
+
+  return {
+    p_enquiry_id: enquiryId,
+    p_customer_phone: resolvedPhone,
+    p_customer_email: resolvedEmail,
+    p_company: company || null,
+    p_customer_address: address || null,
+    p_service_requested: service_requested || null,
+    p_enquiry_type: enquiry_type || 'service_request',
+    p_service_details: service_details || null,
+    p_edit_summary: 'Initial service specifications recorded during enquiry creation'
+  }
+}

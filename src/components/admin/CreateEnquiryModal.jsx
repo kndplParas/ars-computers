@@ -338,6 +338,8 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
       const serviceDetailsPayload = {
         ticket_number: generatedTicketNumber,
         customer_type: customerType,
+        mobile_number: normPhone,
+        email: cleanEmail || null,
         company: company.trim() || null,
         product_category: categoryInterest,
         brand: brand.trim() || null,

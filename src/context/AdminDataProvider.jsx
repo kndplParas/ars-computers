@@ -13,7 +13,9 @@ import { normalizeAadhaar, validateAadhaar } from '../utils/aadhaarFormatter'
 import { classifyEnquiry, computeStaffWorkload, OPERATIONAL_WORKLOAD_ROLES } from '../utils/enquiryClassification'
 import {
   resolveCustomerPhone,
-  resolveCustomerEmail
+  resolveCustomerEmail,
+  normalizeAdminEnquiryRow,
+  buildAdminEnquiryDetailsPatch
 } from '../utils/customerDispatchFormatter'
 import {
   canViewPaymentFollowups,
@@ -357,36 +359,7 @@ export function AdminDataProvider({ children }) {
         setEnquiriesError(error.message || 'Failed to query customer enquiries.')
       } else {
         setEnquiriesExactCount(typeof count === 'number' ? count : (data || []).length)
-        const mapped = (data || []).map((row) => {
-          const resolvedPhone = row.customer_phone || resolveCustomerPhone(row) || null
-          const resolvedEmail =
-            row.customer_email ||
-            resolveCustomerEmail({
-              customer_email: row.customer_email,
-              service_details: row.service_details,
-              contact_info: row.contact_info
-            }) ||
-            null
-
-          return {
-            ...row,
-            customer_name: row.name,
-            customer_phone: resolvedPhone,
-            phone: resolvedPhone,
-            customer_email: resolvedEmail,
-            email: resolvedEmail,
-            category_label: row.category_interest || 'General Hardware',
-            is_archived: Boolean(row.is_archived),
-            is_in_bin: Boolean(row.is_in_bin),
-            is_removed: Boolean(row.is_removed),
-            removal_category: row.removal_category || null,
-            removal_reason: row.removal_reason || null,
-            removed_at: row.removed_at || null,
-            removed_by: row.removed_by || null,
-            removed_by_name: row.removed_by_name || null,
-            removed_by_email: row.removed_by_email || null
-          }
-        })
+        const mapped = (data || []).map(normalizeAdminEnquiryRow)
         setLiveEnquiries(mapped)
         setEnquiriesError(null)
       }
@@ -1289,17 +1262,33 @@ export function AdminDataProvider({ children }) {
         const rpcPayload = Array.isArray(data) ? data[0] : data
         const newId = rpcPayload?.id
 
-        if (newId && (service_details || company || address || service_requested || enquiry_type)) {
+        const detailsPatch = buildAdminEnquiryDetailsPatch({
+          enquiryId: newId,
+          phone,
+          email,
+          contact_info: cleanContact,
+          company,
+          address,
+          service_requested,
+          enquiry_type,
+          service_details
+        })
+
+        if (
+          newId &&
+          (detailsPatch.p_customer_phone ||
+            detailsPatch.p_customer_email ||
+            service_details ||
+            company ||
+            address ||
+            service_requested ||
+            enquiry_type)
+        ) {
           try {
-            await supabase.rpc('update_enquiry_details', {
-              p_enquiry_id: newId,
-              p_company: company || null,
-              p_customer_address: address || null,
-              p_service_requested: service_requested || null,
-              p_enquiry_type: enquiry_type || 'service_request',
-              p_service_details: service_details || null,
-              p_edit_summary: 'Initial service specifications recorded during enquiry creation'
-            })
+            const { error: updateErr } = await supabase.rpc('update_enquiry_details', detailsPatch)
+            if (updateErr) {
+              console.warn('Could not update extended enquiry details via update_enquiry_details:', updateErr)
+            }
           } catch (updateErr) {
             console.warn('Could not update extended enquiry details via update_enquiry_details:', updateErr)
           }
@@ -1312,14 +1301,18 @@ export function AdminDataProvider({ children }) {
       // Demo fallback
       const generatedId = `enq-${Date.now()}`
       const generatedEnqNumber = `ARS-ENQ-${String(demoEnquiries.length + 1020).padStart(5, '0')}`
+      const demoResolvedPhone = phone || resolveCustomerPhone({ phone, contact_info: cleanContact, service_details }) || null
+      const demoResolvedEmail = email || resolveCustomerEmail({ email, contact_info: cleanContact, service_details }) || null
       const newEnquiry = {
         id: generatedId,
         enquiry_number: generatedEnqNumber,
         customer_name: cleanName,
         name: cleanName,
         contact_info: cleanContact,
-        phone: phone || null,
-        email: email || null,
+        customer_phone: demoResolvedPhone,
+        phone: demoResolvedPhone,
+        customer_email: demoResolvedEmail,
+        email: demoResolvedEmail,
         company: company || null,
         address: address || null,
         customer_address: address || null,
