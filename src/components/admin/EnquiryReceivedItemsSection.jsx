@@ -268,7 +268,7 @@ export default function EnquiryReceivedItemsSection({ enquiry, onItemsMutated, o
               onClick={handleOpenAdd}
               style={{ fontSize: '0.78rem', padding: '5px 11px' }}
             >
-              ➕ Add Received Items
+              ➕ Add Item
             </button>
           )}
         </div>
@@ -294,7 +294,7 @@ export default function EnquiryReceivedItemsSection({ enquiry, onItemsMutated, o
             fontSize: '0.84rem'
           }}
         >
-          <strong>Not recorded</strong> — No received-items record exists for this enquiry. Do not assume that no accessories were received.
+          <strong>No items recorded for this enquiry yet.</strong> Do not assume that no accessories were received — eligible staff can use <strong>+ Add Item</strong> above to record items against this enquiry.
         </div>
       ) : state.active_items.length === 0 ? (
         <div

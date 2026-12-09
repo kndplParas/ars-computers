@@ -78,7 +78,8 @@ test('3. Empty state for old enquiries returns has_record=false without fabricat
   assert.equal(oldEnquiryState.has_record, false)
   assert.deepEqual(oldEnquiryState.active_items, [])
   assert.deepEqual(oldEnquiryState.history, [])
-  assert.match(detailsSectionSource, /Not recorded/)
+  assert.match(detailsSectionSource, /No items recorded for this enquiry yet\./)
+  assert.match(detailsSectionSource, /➕ Add Item/)
 })
 
 test('4. Audit history and response normalization preserve corrections and removals', () => {
