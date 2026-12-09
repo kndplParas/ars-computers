@@ -5,6 +5,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   RECEIVED_ITEM_CONDITIONS,
+  PREDEFINED_RECEIVED_ITEMS,
+  resolveReceivedItemSelection,
+  filterReceivedItemOptions,
   createEmptyReceivedItemRow,
   validateSingleReceivedItem,
   validateReceivedItemRows,
@@ -231,4 +234,81 @@ test('10. Public CustomerServiceRequestForm supports optional received items and
   )
   assert.equal(normalizedPublic.has_record, true)
   assert.equal(normalizedPublic.active_items[0].recorded_source, 'public_form')
+})
+
+const selectorSource = fs.readFileSync(
+  path.join(repoRoot, 'src/components/common/ReceivedItemNameSelector.jsx'),
+  'utf8'
+)
+
+test('11. Predefined accessories dropdown includes all 45 options, search filtering, and Other custom input', () => {
+  const expectedItems = [
+    'Laptop Charger / Adapter',
+    'Laptop Battery',
+    'Laptop Bag',
+    'Laptop Sleeve',
+    'Laptop Mouse',
+    'Keyboard',
+    'Wired Mouse',
+    'Wireless Mouse',
+    'USB Receiver / Dongle',
+    'Pendrive / USB Flash Drive',
+    'External Hard Disk',
+    'SSD',
+    'HDD',
+    'RAM',
+    'Graphics Card',
+    'Power Cable',
+    'HDMI Cable',
+    'VGA Cable',
+    'DisplayPort Cable',
+    'USB Cable',
+    'Ethernet / LAN Cable',
+    'Printer Power Cable',
+    'Printer USB Cable',
+    'Printer Data Cable',
+    'Printer Cartridge',
+    'Toner Cartridge',
+    'Ink Bottle',
+    'Drum Unit',
+    'Scanner Cable',
+    'Monitor',
+    'Monitor Stand',
+    'CPU Power Cable',
+    'SMPS',
+    'Motherboard',
+    'Processor',
+    'Cabinet',
+    'UPS',
+    'UPS Battery',
+    'Speakers',
+    'Webcam',
+    'Headphones / Headset',
+    'Wi-Fi Adapter',
+    'Bluetooth Adapter',
+    'Cooling Fan',
+    'Other'
+  ]
+
+  assert.deepEqual([...PREDEFINED_RECEIVED_ITEMS], expectedItems)
+
+  const filteredCharger = filterReceivedItemOptions('charger')
+  assert.ok(filteredCharger.includes('Laptop Charger / Adapter'))
+  assert.equal(filteredCharger[filteredCharger.length - 1], 'Other')
+
+  assert.deepEqual(resolveReceivedItemSelection('Laptop Bag'), {
+    selectedOption: 'Laptop Bag',
+    customName: ''
+  })
+  assert.deepEqual(resolveReceivedItemSelection('Custom Thunderbolt Dock'), {
+    selectedOption: 'Other',
+    customName: 'Custom Thunderbolt Dock'
+  })
+
+  // UI integration across all 3 forms
+  assert.match(selectorSource, /placeholder="Enter Item Name"/)
+  assert.match(selectorSource, /Search accessories & items\.\.\./)
+  assert.match(publicFormSource, /ReceivedItemNameSelector/)
+  assert.match(createModalSource, /ReceivedItemNameSelector/)
+  assert.match(detailsSectionSource, /ReceivedItemNameSelector/)
 })

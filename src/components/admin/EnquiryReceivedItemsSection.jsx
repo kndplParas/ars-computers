@@ -10,6 +10,7 @@ import {
   canEditEnquiryReceivedItems,
   generateReceivedItemsClientToken
 } from '../../utils/enquiryReceivedItemsHelper'
+import ReceivedItemNameSelector from '../common/ReceivedItemNameSelector'
 
 function formatIstDateTime(isoString) {
   if (!isoString) return '—'
@@ -440,17 +441,16 @@ export default function EnquiryReceivedItemsSection({ enquiry, onItemsMutated, o
                   }}
                 >
                   <div>
-                    <input
-                      type="text"
-                      className="admin-input"
-                      placeholder="Item name *"
+                    <ReceivedItemNameSelector
+                      id={`enquiry-details-add-item-name-${idx}`}
                       value={row.item_name}
-                      onChange={(e) =>
+                      onChange={(nextVal) =>
                         setDraftRows((prev) =>
-                          prev.map((r) => (r.localId === row.localId ? { ...r, item_name: e.target.value } : r))
+                          prev.map((r) => (r.localId === row.localId ? { ...r, item_name: nextVal } : r))
                         )
                       }
-                      style={{ width: '100%', height: '34px', fontSize: '0.82rem', borderColor: rowErr.item_name ? '#ef4444' : undefined }}
+                      disabled={isSavingAdd}
+                      hasError={Boolean(rowErr.item_name)}
                     />
                     {rowErr.item_name && <span style={{ color: '#ef4444', fontSize: '0.7rem' }}>{rowErr.item_name}</span>}
                   </div>
@@ -588,13 +588,12 @@ export default function EnquiryReceivedItemsSection({ enquiry, onItemsMutated, o
           {correctionAction === 'CORRECTED' && (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', marginBottom: '8px' }}>
               <div>
-                <input
-                  type="text"
-                  className="admin-input"
+                <ReceivedItemNameSelector
+                  id="enquiry-details-correct-item-name"
                   value={correctionForm.item_name}
-                  onChange={(e) => setCorrectionForm((p) => ({ ...p, item_name: e.target.value }))}
-                  placeholder="Item name *"
-                  style={{ width: '100%', height: '34px', fontSize: '0.82rem' }}
+                  onChange={(nextVal) => setCorrectionForm((p) => ({ ...p, item_name: nextVal }))}
+                  disabled={isSavingCorrection}
+                  hasError={Boolean(correctionErrors.item_name)}
                 />
                 {correctionErrors.item_name && <span style={{ color: '#ef4444', fontSize: '0.7rem' }}>{correctionErrors.item_name}</span>}
               </div>

@@ -9,6 +9,7 @@ import {
   validateReceivedItemRows,
   generateReceivedItemsClientToken
 } from '../../utils/enquiryReceivedItemsHelper'
+import ReceivedItemNameSelector from '../common/ReceivedItemNameSelector'
 import {
   SERVICE_CATEGORIES,
   SERVICE_CATEGORY_GROUPS,
@@ -1283,14 +1284,12 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                             <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>
                               Item Name <span style={{ color: '#ef4444' }}>*</span>
                             </label>
-                            <input
-                              type="text"
-                              className="admin-input"
+                            <ReceivedItemNameSelector
+                              id={`admin-create-received-item-name-${idx}`}
                               value={row.item_name}
-                              onChange={(e) => handleReceivedItemChange(row.localId, 'item_name', e.target.value)}
-                              placeholder="e.g. Laptop, Charger, Bag, Pendrive"
+                              onChange={(nextVal) => handleReceivedItemChange(row.localId, 'item_name', nextVal)}
                               disabled={isSubmitting}
-                              style={{ width: '100%', height: '36px', fontSize: '0.84rem', borderColor: rowErr.item_name ? '#ef4444' : undefined }}
+                              hasError={Boolean(rowErr.item_name)}
                             />
                             {rowErr.item_name && (
                               <span style={{ color: '#ef4444', fontSize: '0.72rem' }}>{rowErr.item_name}</span>

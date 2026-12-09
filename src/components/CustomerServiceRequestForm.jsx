@@ -12,6 +12,7 @@ import {
   validateReceivedItemRows,
   generateReceivedItemsClientToken
 } from '../utils/enquiryReceivedItemsHelper'
+import ReceivedItemNameSelector from './common/ReceivedItemNameSelector'
 
 export default function CustomerServiceRequestForm({ initialCategory = 'Desktop Computer', onCancel }) {
   const fileInputRef = useRef(null)
@@ -1204,13 +1205,12 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
                         <label>
                           Item Name <span className="required-star">*</span>
                         </label>
-                        <input
-                          type="text"
+                        <ReceivedItemNameSelector
+                          id={`public-received-item-name-${idx}`}
                           value={row.item_name}
-                          onChange={(e) => handleReceivedItemChange(row.localId, 'item_name', e.target.value)}
-                          placeholder="e.g. Laptop, Charger, Bag, Pendrive"
+                          onChange={(nextVal) => handleReceivedItemChange(row.localId, 'item_name', nextVal)}
                           disabled={isSubmitting}
-                          style={{ borderColor: rowErr.item_name ? '#ef4444' : undefined }}
+                          hasError={Boolean(rowErr.item_name)}
                         />
                         {rowErr.item_name && (
                           <span style={{ color: '#ef4444', fontSize: '0.74rem' }}>{rowErr.item_name}</span>

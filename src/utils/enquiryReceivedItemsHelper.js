@@ -9,6 +9,78 @@
 
 export const RECEIVED_ITEM_CONDITIONS = Object.freeze(['Working', 'Damaged', 'Not Tested'])
 
+export const PREDEFINED_RECEIVED_ITEMS = Object.freeze([
+  'Laptop Charger / Adapter',
+  'Laptop Battery',
+  'Laptop Bag',
+  'Laptop Sleeve',
+  'Laptop Mouse',
+  'Keyboard',
+  'Wired Mouse',
+  'Wireless Mouse',
+  'USB Receiver / Dongle',
+  'Pendrive / USB Flash Drive',
+  'External Hard Disk',
+  'SSD',
+  'HDD',
+  'RAM',
+  'Graphics Card',
+  'Power Cable',
+  'HDMI Cable',
+  'VGA Cable',
+  'DisplayPort Cable',
+  'USB Cable',
+  'Ethernet / LAN Cable',
+  'Printer Power Cable',
+  'Printer USB Cable',
+  'Printer Data Cable',
+  'Printer Cartridge',
+  'Toner Cartridge',
+  'Ink Bottle',
+  'Drum Unit',
+  'Scanner Cable',
+  'Monitor',
+  'Monitor Stand',
+  'CPU Power Cable',
+  'SMPS',
+  'Motherboard',
+  'Processor',
+  'Cabinet',
+  'UPS',
+  'UPS Battery',
+  'Speakers',
+  'Webcam',
+  'Headphones / Headset',
+  'Wi-Fi Adapter',
+  'Bluetooth Adapter',
+  'Cooling Fan',
+  'Other'
+])
+
+export const PREDEFINED_RECEIVED_ITEMS_WITHOUT_OTHER = Object.freeze(
+  PREDEFINED_RECEIVED_ITEMS.filter((item) => item !== 'Other')
+)
+
+export function resolveReceivedItemSelection(itemName = '') {
+  const trimmed = String(itemName || '').trim()
+  if (!trimmed) {
+    return { selectedOption: '', customName: '' }
+  }
+  if (PREDEFINED_RECEIVED_ITEMS_WITHOUT_OTHER.includes(trimmed)) {
+    return { selectedOption: trimmed, customName: '' }
+  }
+  return { selectedOption: 'Other', customName: trimmed }
+}
+
+export function filterReceivedItemOptions(query = '') {
+  const q = String(query || '').trim().toLowerCase()
+  if (!q) return PREDEFINED_RECEIVED_ITEMS
+  const matches = PREDEFINED_RECEIVED_ITEMS_WITHOUT_OTHER.filter((item) =>
+    item.toLowerCase().includes(q)
+  )
+  return [...matches, 'Other']
+}
+
 export const RECEIVED_ITEMS_ALLOWED_ROLES = Object.freeze([
   'superadmin',
   'admin',
