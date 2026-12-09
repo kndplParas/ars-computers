@@ -180,3 +180,55 @@ test('8. CreateEnquiryModal and AdminDataProvider wire Items Received from Custo
   assert.match(providerSource, /get_enquiry_received_items/)
   assert.match(providerSource, /correct_enquiry_received_item/)
 })
+
+const publicMigrationSql = fs.readFileSync(
+  path.join(repoRoot, 'supabase/migrations/20261209000002_public_enquiry_received_items.sql'),
+  'utf8'
+)
+const publicFormSource = fs.readFileSync(
+  path.join(repoRoot, 'src/components/CustomerServiceRequestForm.jsx'),
+  'utf8'
+)
+
+test('9. Public migration secures anon submission path without exposing admin RPCs', () => {
+  assert.match(publicMigrationSql, /CREATE OR REPLACE FUNCTION public\.create_customer_enquiry_with_items/)
+  assert.match(publicMigrationSql, /GRANT EXECUTE ON FUNCTION public\.create_customer_enquiry_with_items\(TEXT, TEXT, TEXT, TEXT, JSONB, UUID\) TO anon, authenticated/)
+  assert.match(publicMigrationSql, /REVOKE ALL ON FUNCTION public\.get_enquiry_received_items\(UUID\) FROM PUBLIC, anon/)
+  assert.match(publicMigrationSql, /'enquiry_received_items'/)
+  assert.match(publicMigrationSql, /recorded_source IN \('staff', 'public_form'\)/)
+  assert.match(publicMigrationSql, /idempotent_replay/)
+  assert.match(publicMigrationSql, /NOTIFY pgrst, 'reload schema';/)
+})
+
+test('10. Public CustomerServiceRequestForm supports optional received items and surfaces public_form badge in Admin', () => {
+  assert.match(publicFormSource, /Items Received from Customer \(Optional\)/)
+  assert.match(publicFormSource, /create_customer_enquiry_with_items/)
+  assert.match(publicFormSource, /p_received_items:\s*riValidation\.normalizedItems/)
+  assert.match(publicFormSource, /No physical items listed \(optional\)/)
+  assert.match(detailsSectionSource, /recorded_source === 'public_form'/)
+  assert.match(detailsSectionSource, /Public Form/)
+
+  const normalizedPublic = normalizeReceivedItemsResponse(
+    {
+      enquiry_id: 'enq-pub-1',
+      has_record: true,
+      active_items: [
+        {
+          id: 'pub-item-1',
+          action_type: 'ADDED',
+          sequence_no: 1,
+          item_name: 'CCTV DVR + Power Adapter',
+          quantity: 1,
+          condition: 'Not Tested',
+          recorded_source: 'public_form',
+          recorded_by_name: 'Ramesh',
+          recorded_by_role: 'customer_public'
+        }
+      ],
+      history: []
+    },
+    'enq-pub-1'
+  )
+  assert.equal(normalizedPublic.has_record, true)
+  assert.equal(normalizedPublic.active_items[0].recorded_source, 'public_form')
+})

@@ -329,6 +329,11 @@ export default function EnquiryReceivedItemsSection({ enquiry, onItemsMutated, o
                   <tr key={item.id} style={{ borderBottom: '1px solid #f1f5f9', verticalAlign: 'top' }}>
                     <td style={{ padding: '9px 10px', fontWeight: 600, color: '#0f172a' }}>
                       {item.item_name}
+                      {item.recorded_source === 'public_form' && (
+                        <span style={{ display: 'inline-block', marginLeft: '6px', fontSize: '0.68rem', padding: '1px 5px', borderRadius: '4px', background: '#e0f2fe', color: '#0369a1' }}>
+                          Public Form
+                        </span>
+                      )}
                       {item.action_type === 'CORRECTED' && (
                         <span style={{ display: 'inline-block', marginLeft: '6px', fontSize: '0.68rem', padding: '1px 5px', borderRadius: '4px', background: '#ede9fe', color: '#5b21b6' }}>
                           Corrected

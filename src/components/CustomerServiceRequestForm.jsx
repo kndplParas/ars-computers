@@ -6,6 +6,12 @@ import {
   CUSTOMER_TYPES,
   REQUEST_TYPES
 } from '../data/mockServiceRequests'
+import {
+  RECEIVED_ITEM_CONDITIONS,
+  createEmptyReceivedItemRow,
+  validateReceivedItemRows,
+  generateReceivedItemsClientToken
+} from '../utils/enquiryReceivedItemsHelper'
 
 export default function CustomerServiceRequestForm({ initialCategory = 'Desktop Computer', onCancel }) {
   const fileInputRef = useRef(null)
@@ -52,6 +58,9 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
 
   const [attachmentFile, setAttachmentFile] = useState(null)
   const [attachmentPreview, setAttachmentPreview] = useState(null)
+  const [receivedItems, setReceivedItems] = useState([])
+  const [receivedItemErrors, setReceivedItemErrors] = useState([])
+  const receivedItemsClientTokenRef = useRef(generateReceivedItemsClientToken())
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState(null)
   const [submittedTicket, setSubmittedTicket] = useState(null)
@@ -80,6 +89,38 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
       ...prev,
       [name]: type === 'checkbox' ? checked : value
     }))
+    if (errorMessage) setErrorMessage(null)
+  }
+
+  const handleAddReceivedItem = () => {
+    setReceivedItems((prev) => [...prev, createEmptyReceivedItemRow()])
+    if (errorMessage) setErrorMessage(null)
+  }
+
+  const handleRemoveReceivedItem = (localId) => {
+    setReceivedItems((prev) => {
+      const idx = prev.findIndex((item) => item.localId === localId)
+      if (idx !== -1) {
+        setReceivedItemErrors((errs) => errs.filter((_, i) => i !== idx))
+      }
+      return prev.filter((item) => item.localId !== localId)
+    })
+  }
+
+  const handleReceivedItemChange = (localId, field, value) => {
+    setReceivedItems((prev) =>
+      prev.map((item, idx) => {
+        if (item.localId !== localId) return item
+        setReceivedItemErrors((errs) => {
+          if (!errs[idx] || !errs[idx][field]) return errs
+          const copy = [...errs]
+          copy[idx] = { ...copy[idx] }
+          delete copy[idx][field]
+          return copy
+        })
+        return { ...item, [field]: value }
+      })
+    )
     if (errorMessage) setErrorMessage(null)
   }
 
@@ -151,6 +192,18 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
 
     if (formData.service_location === 'On-site' && (!formData.site_address || formData.site_address.trim().length < 5)) {
       setErrorMessage('Please provide your complete site address for on-site engineer visit.')
+      return
+    }
+
+    if (receivedItems.length > 25) {
+      setErrorMessage('Cannot submit more than 25 received items in a single public enquiry.')
+      return
+    }
+
+    const riValidation = validateReceivedItemRows(receivedItems)
+    if (!riValidation.valid) {
+      setReceivedItemErrors(riValidation.rowErrors || [])
+      setErrorMessage(riValidation.formError || 'Please check the highlighted fields in Items Received from Customer.')
       return
     }
 
@@ -297,13 +350,24 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
 
       // Live Supabase submission targeting public.enquiries through a secured RPC.
       if (isSupabaseConfigured && supabase) {
-        const { data, error } = await supabase.rpc('create_customer_enquiry', enquiryPayload)
+        let { data, error } = await supabase.rpc('create_customer_enquiry_with_items', {
+          ...enquiryPayload,
+          p_received_items: riValidation.normalizedItems,
+          p_client_token: receivedItemsClientTokenRef.current
+        })
+
+        if (error?.code === 'PGRST202' && riValidation.normalizedItems.length === 0) {
+          const fallback = await supabase.rpc('create_customer_enquiry', enquiryPayload)
+          data = fallback.data
+          error = fallback.error
+        }
 
         if (error) {
           throw new Error(error.message || 'Unable to register service enquiry in live database.')
         }
 
         const rpcPayload = Array.isArray(data) ? data[0] : data
+        receivedItemsClientTokenRef.current = generateReceivedItemsClientToken()
 
         try {
           sessionStorage.setItem('ars_last_service_request_submitted_at', String(Date.now()))
@@ -350,9 +414,28 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
             'ars_admin_demo_enquiries_v1',
             JSON.stringify([demoEnquiry, ...existing])
           )
+          if (riValidation.normalizedItems.length > 0) {
+            const nowIso = new Date().toISOString()
+            const demoRows = riValidation.normalizedItems.map((it, idx) => ({
+              id: `demo-ri-${Date.now()}-${idx}`,
+              enquiry_id: demoEnquiry.id,
+              item_group_id: `demo-rig-${Date.now()}-${idx}`,
+              supersedes_item_id: null,
+              action_type: 'ADDED',
+              sequence_no: idx + 1,
+              ...it,
+              recorded_source: 'public_form',
+              recorded_by: null,
+              recorded_by_name: cleanName,
+              recorded_by_role: 'customer_public',
+              recorded_at: nowIso
+            }))
+            sessionStorage.setItem(`ars_demo_ri_${demoEnquiry.id}`, JSON.stringify(demoRows))
+          }
         } catch (e) {
           console.warn('Failed to save to demo enquiries storage:', e)
         }
+        receivedItemsClientTokenRef.current = generateReceivedItemsClientToken()
 
         setSubmittedTicket({
           ...payload,
@@ -1042,11 +1125,176 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
           </div>
         </div>
 
-        {/* 5. Attachment & Submit */}
+        {/* 5. Items Received from Customer (Optional) */}
+        <div className="service-form-section">
+          <div className="service-section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '10px' }}>
+            <div>
+              <h4 className="service-form-section-title">
+                <span className="section-num">5</span> Items Received from Customer (Optional)
+              </h4>
+              <p className="service-section-subtitle">
+                List any physical devices, chargers, bags, cables, or pendrives being handed over (e.g. Laptop, Charger, Bag, Power Cable, Pendrive).
+              </p>
+            </div>
+            <button
+              type="button"
+              id="public-enquiry-add-received-item-btn"
+              className="btn-outline btn-sm"
+              onClick={handleAddReceivedItem}
+              disabled={isSubmitting || receivedItems.length >= 25}
+              style={{ fontWeight: 600, fontSize: '0.84rem', padding: '6px 12px', whiteSpace: 'nowrap' }}
+            >
+              ➕ Add Item
+            </button>
+          </div>
+
+          {receivedItems.length === 0 ? (
+            <div
+              data-testid="public-enquiry-no-received-items"
+              style={{
+                padding: '14px 16px',
+                background: '#f8fafc',
+                border: '1px dashed #cbd5e1',
+                borderRadius: '8px',
+                fontSize: '0.85rem',
+                color: '#64748b'
+              }}
+            >
+              <strong>No physical items listed (optional).</strong> Leave empty if no items are being handed over, or click <strong>+ Add Item</strong> to record devices and accessories.
+            </div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              {receivedItems.map((row, idx) => {
+                const rowErr = receivedItemErrors[idx] || {}
+                return (
+                  <div
+                    key={row.localId}
+                    style={{
+                      padding: '12px',
+                      background: '#f8fafc',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '8px'
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                      <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase' }}>
+                        Item #{idx + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveReceivedItem(row.localId)}
+                        disabled={isSubmitting}
+                        style={{
+                          background: '#fee2e2',
+                          border: '1px solid #fecaca',
+                          borderRadius: '6px',
+                          color: '#991b1b',
+                          padding: '3px 9px',
+                          fontSize: '0.75rem',
+                          fontWeight: 600,
+                          cursor: 'pointer'
+                        }}
+                      >
+                        ✕ Remove
+                      </button>
+                    </div>
+
+                    <div className="service-form-grid">
+                      <div className="service-field-group">
+                        <label>
+                          Item Name <span className="required-star">*</span>
+                        </label>
+                        <input
+                          type="text"
+                          value={row.item_name}
+                          onChange={(e) => handleReceivedItemChange(row.localId, 'item_name', e.target.value)}
+                          placeholder="e.g. Laptop, Charger, Bag, Pendrive"
+                          disabled={isSubmitting}
+                          style={{ borderColor: rowErr.item_name ? '#ef4444' : undefined }}
+                        />
+                        {rowErr.item_name && (
+                          <span style={{ color: '#ef4444', fontSize: '0.74rem' }}>{rowErr.item_name}</span>
+                        )}
+                      </div>
+
+                      <div className="service-field-group">
+                        <label>
+                          Quantity <span className="required-star">*</span>
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="1000"
+                          step="1"
+                          value={row.quantity}
+                          onChange={(e) =>
+                            handleReceivedItemChange(
+                              row.localId,
+                              'quantity',
+                              e.target.value === '' ? '' : Number(e.target.value)
+                            )
+                          }
+                          disabled={isSubmitting}
+                          style={{ borderColor: rowErr.quantity ? '#ef4444' : undefined }}
+                        />
+                        {rowErr.quantity && (
+                          <span style={{ color: '#ef4444', fontSize: '0.74rem' }}>{rowErr.quantity}</span>
+                        )}
+                      </div>
+
+                      <div className="service-field-group">
+                        <label>
+                          Condition <span className="required-star">*</span>
+                        </label>
+                        <select
+                          value={row.condition}
+                          onChange={(e) => handleReceivedItemChange(row.localId, 'condition', e.target.value)}
+                          disabled={isSubmitting}
+                        >
+                          {RECEIVED_ITEM_CONDITIONS.map((cond) => (
+                            <option key={cond} value={cond}>
+                              {cond}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="service-field-group">
+                        <label>Serial / Identification Number</label>
+                        <input
+                          type="text"
+                          value={row.serial_or_identifier}
+                          onChange={(e) =>
+                            handleReceivedItemChange(row.localId, 'serial_or_identifier', e.target.value)
+                          }
+                          placeholder="Optional S/N, color, sticker"
+                          disabled={isSubmitting}
+                        />
+                      </div>
+
+                      <div className="service-field-group full-width">
+                        <label>Remarks</label>
+                        <input
+                          type="text"
+                          value={row.remarks}
+                          onChange={(e) => handleReceivedItemChange(row.localId, 'remarks', e.target.value)}
+                          placeholder="Optional scratches, cable notes, or condition remarks"
+                          disabled={isSubmitting}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* 6. Attachment & Submit */}
         <div className="service-form-section">
           <div className="service-section-header">
             <h4 className="service-form-section-title">
-              <span className="section-num">5</span> Attachment &amp; Submit
+              <span className="section-num">6</span> Attachment &amp; Submit
             </h4>
             <p className="service-section-subtitle">
               Attach an image of the equipment, damaged cable, or on-screen error to help engineers arrive with the correct spare components.
