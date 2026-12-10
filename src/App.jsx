@@ -1,9 +1,10 @@
 import { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route, useParams, Navigate } from 'react-router-dom'
-import { AdminAuthProvider } from './context/AdminAuthProvider'
-import { AdminDataProvider } from './context/AdminDataProvider'
-import AdminRouteGuard from './components/admin/AdminRouteGuard'
 import ErrorBoundary from './components/common/ErrorBoundary'
+
+// Lazy-load admin workspace shell & guard so public visitors never download admin state/auth bundles
+const AdminWorkspaceShell = lazy(() => import('./components/admin/AdminWorkspaceShell'))
+const AdminRouteGuard = lazy(() => import('./components/admin/AdminRouteGuard'))
 
 // Lazy-load routes for high-performance code splitting
 const CustomerHomePage = lazy(() => import('./pages/CustomerHomePage'))
@@ -15,6 +16,7 @@ const AdminInventoryPage = lazy(() => import('./pages/admin/AdminInventoryPage')
 const AdminCategoriesPage = lazy(() => import('./pages/admin/AdminCategoriesPage'))
 const AdminEnquiriesPage = lazy(() => import('./pages/admin/AdminEnquiriesPage'))
 const AdminOrdersPage = lazy(() => import('./pages/admin/AdminOrdersPage'))
+const AdminInvoiceChallanPage = lazy(() => import('./pages/admin/AdminInvoiceChallanPage'))
 const AdminCustomersPage = lazy(() => import('./pages/admin/AdminCustomersPage'))
 const AdminStaffPage = lazy(() => import('./pages/admin/AdminStaffPage'))
 const AdminLoginPage = lazy(() => import('./pages/admin/AdminLoginPage'))
@@ -63,112 +65,118 @@ function ProductRouteWrapper() {
 function App() {
   return (
     <BrowserRouter>
-      <AdminAuthProvider>
-        <AdminDataProvider>
-          <ErrorBoundary>
-            <Suspense fallback={<RouteTransitionShell />}>
-              <Routes>
-                {/* Customer Facing Website */}
-                <Route path="/" element={<CustomerHomePage />} />
-                <Route path="/raise-enquiry" element={<RaiseEnquiryPage />} />
-                <Route path="/track-enquiry" element={<TrackEnquiryPage />} />
-                <Route path="/track" element={<Navigate to="/track-enquiry" replace />} />
-                <Route path="/tracking" element={<Navigate to="/track-enquiry" replace />} />
-                <Route path="/enquiry" element={<Navigate to="/raise-enquiry" replace />} />
-                <Route path="/service-request" element={<Navigate to="/raise-enquiry" replace />} />
-                <Route path="/category/:slug" element={<CategoryRouteWrapper />} />
-                <Route path="/products/:slug" element={<ProductRouteWrapper />} />
-                <Route path="/product/:slug" element={<ProductRouteWrapper />} />
-                <Route path="/search" element={<SearchResultsPage />} />
-                <Route path="/credits" element={<ImageCreditsPage />} />
-                <Route path="/image-credits" element={<Navigate to="/credits" replace />} />
+      <ErrorBoundary>
+        <Suspense fallback={<RouteTransitionShell />}>
+          <Routes>
+            {/* Customer Facing Website */}
+            <Route path="/" element={<CustomerHomePage />} />
+            <Route path="/raise-enquiry" element={<RaiseEnquiryPage />} />
+            <Route path="/track-enquiry" element={<TrackEnquiryPage />} />
+            <Route path="/track" element={<Navigate to="/track-enquiry" replace />} />
+            <Route path="/tracking" element={<Navigate to="/track-enquiry" replace />} />
+            <Route path="/enquiry" element={<Navigate to="/raise-enquiry" replace />} />
+            <Route path="/service-request" element={<Navigate to="/raise-enquiry" replace />} />
+            <Route path="/category/:slug" element={<CategoryRouteWrapper />} />
+            <Route path="/products/:slug" element={<ProductRouteWrapper />} />
+            <Route path="/product/:slug" element={<ProductRouteWrapper />} />
+            <Route path="/search" element={<SearchResultsPage />} />
+            <Route path="/credits" element={<ImageCreditsPage />} />
+            <Route path="/image-credits" element={<Navigate to="/credits" replace />} />
 
-                {/* Admin Authentication & Console Routes */}
-                <Route path="/admin/login" element={<AdminLoginPage />} />
-                <Route
-                  path="/admin"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
-                      <AdminDashboardPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/products"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
-                      <AdminProductsPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/inventory"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'inventory_staff']}>
-                      <AdminInventoryPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/categories"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']}>
-                      <AdminCategoriesPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/enquiries"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']}>
-                      <AdminEnquiriesPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/customers"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
-                      <AdminCustomersPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/orders"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
-                      <AdminOrdersPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/service-requests"
-                  element={<Navigate to="/admin/enquiries" replace />}
-                />
-                <Route
-                  path="/admin/staff"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin']}>
-                      <AdminStaffPage />
-                    </AdminRouteGuard>
-                  }
-                />
-                <Route
-                  path="/admin/dashboard"
-                  element={
-                    <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
-                      <Navigate to="/admin" replace />
-                    </AdminRouteGuard>
-                  }
-                />
+            {/* Admin Authentication & Console Routes (Isolated Lazy Shell) */}
+            <Route element={<AdminWorkspaceShell />}>
+              <Route path="/admin/login" element={<AdminLoginPage />} />
+              <Route
+                path="/admin"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
+                    <AdminDashboardPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/products"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
+                    <AdminProductsPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/inventory"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'inventory_staff']}>
+                    <AdminInventoryPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/categories"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']}>
+                    <AdminCategoriesPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/enquiries"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account']}>
+                    <AdminEnquiriesPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/customers"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
+                    <AdminCustomersPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/orders"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
+                    <AdminOrdersPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/invoice-challan"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'account', 'hr', 'engineer', 'technical']}>
+                    <AdminInvoiceChallanPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/service-requests"
+                element={<Navigate to="/admin/enquiries" replace />}
+              />
+              <Route
+                path="/admin/staff"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin']}>
+                    <AdminStaffPage />
+                  </AdminRouteGuard>
+                }
+              />
+              <Route
+                path="/admin/dashboard"
+                element={
+                  <AdminRouteGuard allowedRoles={['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account', 'inventory_staff']}>
+                    <Navigate to="/admin" replace />
+                  </AdminRouteGuard>
+                }
+              />
+            </Route>
 
-                {/* 404 Fallback Route */}
-                <Route path="*" element={<NotFoundPage />} />
-              </Routes>
-            </Suspense>
-          </ErrorBoundary>
-        </AdminDataProvider>
-      </AdminAuthProvider>
+            {/* 404 Fallback Route */}
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </Suspense>
+      </ErrorBoundary>
     </BrowserRouter>
   )
 }

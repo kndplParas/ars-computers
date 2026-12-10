@@ -17109,3 +17109,345 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ==========================================================================
+   INVOICE / CHALLAN — A5 PORTRAIT PRINT LAYOUT (148mm x 210mm)
+   ========================================================================== */
+@page {
+  size: A5 portrait;
+  margin: 8mm;
+}
+
+.ars-print-stamp-img {
+  width: 132px;
+  height: 132px;
+  object-fit: contain;
+  display: block;
+  opacity: 1;
+}
+
+/* Off-screen/synchronous A5 width & typography emulation for Challan 1-page measurement */
+.ars-a5-print-sheet--challan.ars-challan-measuring {
+  width: 132mm !important;
+  max-width: 132mm !important;
+  padding: 0 !important;
+  margin: 0 auto !important;
+  font-size: 8pt !important;
+  line-height: 1.24 !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-logo {
+  width: 11.5mm !important;
+  height: 11.5mm !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring h1 {
+  font-size: 11.5pt !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-header {
+  padding-bottom: 6px !important;
+  margin-bottom: 7px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-block {
+  padding: 4px 7px !important;
+  margin-bottom: 5px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring table.ars-print-table {
+  font-size: 7.6pt !important;
+  margin-bottom: 6px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring th,
+.ars-a5-print-sheet--challan.ars-challan-measuring td {
+  padding: 3px 4px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-stamp-img {
+  width: 34mm !important;
+  height: 34mm !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-measuring.ars-challan-compact,
+.ars-a5-print-sheet--challan.ars-challan-compact {
+  font-size: 7.3pt !important;
+  line-height: 1.18 !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-compact .ars-print-header {
+  padding-bottom: 4px !important;
+  margin-bottom: 4px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-compact .ars-print-block {
+  padding: 3px 6px !important;
+  margin-bottom: 4px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-compact table.ars-print-table {
+  font-size: 7pt !important;
+  margin-bottom: 4px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-compact th,
+.ars-a5-print-sheet--challan.ars-challan-compact td {
+  padding: 2px 4px !important;
+}
+
+.ars-a5-print-sheet--challan.ars-challan-compact .ars-print-stamp-img {
+  width: 28mm !important;
+  height: 28mm !important;
+}
+
+@media print {
+  .no-print,
+  .admin-topbar,
+  .admin-sidebar,
+  .admin-mobile-toggle,
+  .admin-action-toast {
+    display: none !important;
+  }
+
+  /* Isolate print output strictly to the active Invoice / Challan portal */
+  body.ars-billing-print-active #root,
+  body.ars-billing-print-active > *:not(.billing-print-modal-backdrop) {
+    display: none !important;
+  }
+
+  html,
+  body,
+  .admin-shell,
+  .admin-content-pane {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+    width: 100% !important;
+  }
+
+  .billing-print-modal-backdrop {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .billing-print-modal-shell {
+    max-width: 100% !important;
+    width: 100% !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .ars-a5-print-sheet,
+  .ars-a5-print-sheet * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    opacity: 1 !important;
+    filter: none !important;
+  }
+
+  .ars-a5-print-sheet {
+    width: 100% !important;
+    max-width: 132mm !important;
+    padding: 0 !important;
+    margin: 0 auto !important;
+    font-size: 8.5pt !important;
+    line-height: 1.28 !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-secondary {
+    color: #222222 !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-heading,
+  .ars-a5-print-sheet h1 {
+    color: #0B1F3A !important;
+  }
+
+  .ars-a5-print-sheet--challan {
+    font-size: 8pt !important;
+    line-height: 1.24 !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
+
+  .ars-challan-fit-frame.ars-challan-print-fitted {
+    width: 132mm !important;
+    height: var(--ars-challan-frame-height, auto) !important;
+    max-height: 192mm !important;
+    margin: 0 auto !important;
+    overflow: visible !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: avoid !important;
+    break-after: avoid !important;
+  }
+
+  .ars-challan-fit-frame.ars-challan-scaled .ars-a5-print-sheet--challan {
+    width: 132mm !important;
+    max-width: 132mm !important;
+    transform: scale(var(--ars-challan-scale, 1)) !important;
+    transform-origin: top center !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-logo {
+    width: 11.5mm !important;
+    height: 11.5mm !important;
+  }
+
+  .ars-a5-print-sheet h1 {
+    font-size: 11.5pt !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-doc-badge {
+    border: 1.5px solid #0B1F3A !important;
+    color: #0B1F3A !important;
+    background: #eff6ff !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-header {
+    padding-bottom: 6px !important;
+    margin-bottom: 7px !important;
+    border-bottom: 2px solid #0B1F3A !important;
+  }
+
+  .ars-a5-print-sheet table.ars-print-table {
+    font-size: 7.8pt !important;
+    margin-bottom: 8px !important;
+    page-break-inside: auto;
+  }
+
+  .ars-a5-print-sheet table.ars-print-table tr.ars-print-table-head-row,
+  .ars-a5-print-sheet table.ars-print-table thead th {
+    background: #0B1F3A !important;
+    color: #ffffff !important;
+    border-color: #0B1F3A !important;
+  }
+
+  .ars-a5-print-sheet--challan table.ars-print-table {
+    font-size: 7.6pt !important;
+    margin-bottom: 6px !important;
+  }
+
+  .ars-a5-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .ars-a5-print-sheet tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .ars-a5-print-sheet th,
+  .ars-a5-print-sheet td {
+    padding: 3.5px 5px !important;
+    color: #000000 !important;
+    border-color: #333333 !important;
+  }
+
+  .ars-a5-print-sheet thead th {
+    color: #ffffff !important;
+  }
+
+  .ars-a5-print-sheet--challan th,
+  .ars-a5-print-sheet--challan td {
+    padding: 3px 4px !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-block {
+    padding: 5px 8px !important;
+    margin-bottom: 6px !important;
+    border-color: #333333 !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .ars-a5-print-sheet .ars-print-totals-box {
+    border: 1.5px solid #333333 !important;
+    color: #000000 !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-totals-box > div {
+    border-color: #333333 !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-grand-total {
+    color: #000000 !important;
+    font-weight: 800 !important;
+  }
+
+  .ars-a5-print-sheet--challan .ars-print-block {
+    padding: 4px 7px !important;
+    margin-bottom: 5px !important;
+  }
+
+  .ars-a5-print-sheet--challan .ars-print-totals {
+    margin-bottom: 5px !important;
+  }
+
+  .ars-a5-print-sheet .ars-print-footer {
+    padding-top: 5px !important;
+    margin-bottom: 0 !important;
+    border-top-color: #475569 !important;
+    overflow: visible !important;
+  }
+
+  .ars-print-stamp-img {
+    width: 34mm !important;
+    height: 34mm !important;
+    max-width: 34mm !important;
+    max-height: 34mm !important;
+    object-fit: contain !important;
+    display: block !important;
+    opacity: 1 !important;
+    filter: none !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact {
+    font-size: 7.3pt !important;
+    line-height: 1.18 !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact .ars-print-header {
+    padding-bottom: 4px !important;
+    margin-bottom: 4px !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact .ars-print-block {
+    padding: 3px 6px !important;
+    margin-bottom: 4px !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact table.ars-print-table {
+    font-size: 7pt !important;
+    margin-bottom: 4px !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact th,
+  .ars-a5-print-sheet--challan.ars-challan-compact td {
+    padding: 2px 4px !important;
+  }
+
+  .ars-a5-print-sheet--challan.ars-challan-compact .ars-print-stamp-img {
+    width: 28mm !important;
+    height: 28mm !important;
+    max-width: 28mm !important;
+    max-height: 28mm !important;
+  }
+}

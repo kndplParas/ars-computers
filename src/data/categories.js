@@ -1,9 +1,9 @@
 import { PRODUCT_IMAGES } from './productImages.js'
-import bgComputerLaptop from '../assets/Gemini_Generated_Image_y11puiy11puiy11p.png'
-import bgCctv from '../assets/Gemini_Generated_Image_s9c9hcs9c9hcs9c9.png'
-import bgPrinter from '../assets/Gemini_Generated_Image_mxzvngmxzvngmxzv.png'
-import bgBiometricMachine from '../assets/Gemini_Generated_Image_ai0jcrai0jcrai0j.png'
-import bgAccessories from '../assets/Gemini_Generated_Image_asbo3gasbo3gasbo.png'
+import bgComputerLaptop from '../assets/cat-computer-laptop.jpg'
+import bgCctv from '../assets/cat-cctv.jpg'
+import bgPrinter from '../assets/cat-printer.jpg'
+import bgBiometricMachine from '../assets/cat-biometric.jpg'
+import bgAccessories from '../assets/cat-accessories.jpg'
 
 export const CATEGORY_BACKGROUND_IMAGES = {
   'computer-laptop': bgComputerLaptop,

@@ -25,6 +25,17 @@ import {
   generateReceivedItemsClientToken
 } from '../utils/enquiryReceivedItemsHelper'
 import {
+  canViewBillingDocuments,
+  canCreateBillingDocuments,
+  canCancelBillingDocuments,
+  isBillingDocumentInScope,
+  calculateBillingLineAmount,
+  calculateBillingTotals,
+  validateBillingDocumentInput,
+  generateBillingClientToken,
+  buildBillingPostgrestError
+} from '../utils/invoiceChallanHelper'
+import {
   canViewPaymentFollowups,
   canCreatePaymentFollowups,
   computePaymentFollowupSummary,
@@ -2113,6 +2124,215 @@ export function AdminDataProvider({ children }) {
       return fetchEnquiryReceivedItems(enquiryId)
     },
     [isLiveDatabase, adminUser, fetchEnquiryReceivedItems]
+  )
+
+  // --- Invoice / Challan Module RPCs (Shared sequence starting at 7251) ---
+  const fetchBillingDocuments = useCallback(
+    async ({ search = null, documentType = null, status = null, enquiryId = null, limit = 200 } = {}) => {
+      if (!canViewBillingDocuments(adminUser)) {
+        return []
+      }
+
+      if (isLiveDatabase && supabase) {
+        const { data, error } = await supabase.rpc('get_billing_documents', {
+          p_search: search || null,
+          p_document_type: documentType && documentType !== 'all' ? documentType : null,
+          p_status: status && status !== 'all' ? status : null,
+          p_enquiry_id: enquiryId || null,
+          p_limit: limit
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'load')
+        }
+        return Array.isArray(data) ? data : []
+      }
+
+      // Demo fallback
+      try {
+        const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+        const docs = raw ? JSON.parse(raw) : []
+        return (Array.isArray(docs) ? docs : []).filter(
+          (d) =>
+            (!enquiryId || d.enquiry_id === enquiryId) &&
+            isBillingDocumentInScope(adminUser, d, demoEnquiries)
+        )
+      } catch {
+        return []
+      }
+    },
+    [isLiveDatabase, adminUser, demoEnquiries]
+  )
+
+  const fetchBillingDocumentById = useCallback(
+    async (documentId) => {
+      if (!canViewBillingDocuments(adminUser)) {
+        throw new Error('Access denied: Invoice / Challan records are restricted to authorized staff.')
+      }
+
+      if (isLiveDatabase && supabase) {
+        const { data, error } = await supabase.rpc('get_billing_document_by_id', {
+          p_document_id: documentId
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'load')
+        }
+        return data
+      }
+
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const docs = raw ? JSON.parse(raw) : []
+      const found = docs.find((d) => d.id === documentId)
+      if (!found) throw new Error('Billing document not found.')
+      return found
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const createBillingDocument = useCallback(
+    async (input) => {
+      if (!canCreateBillingDocuments(adminUser)) {
+        throw new Error(
+          'Access denied: Creating Invoice / Challan documents is restricted to Superadmin, Admin, Account, and HR roles.'
+        )
+      }
+
+      const validation = validateBillingDocumentInput(input)
+      if (!validation.valid) {
+        const firstErr = Object.values(validation.errors)[0] || 'Please fix the form errors.'
+        throw new Error(firstErr)
+      }
+
+      const clientToken = input.client_token || generateBillingClientToken()
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('create_billing_document', {
+          p_document_type: input.document_type,
+          p_source_type: input.source_type,
+          p_enquiry_id: input.source_type === 'enquiry' ? input.enquiry_id : null,
+          p_customer_name: String(input.customer_name || '').trim(),
+          p_customer_phone: String(input.customer_phone || '').trim() || null,
+          p_customer_email: String(input.customer_email || '').trim() || null,
+          p_customer_company: String(input.customer_company || '').trim() || null,
+          p_customer_address: String(input.customer_address || '').trim() || null,
+          p_original_work_summary: String(input.original_work_summary || '').trim() || null,
+          p_remarks: String(input.remarks || '').trim() || null,
+          p_gst_enabled: Boolean(input.gst_enabled),
+          p_items: validation.normalizedItems,
+          p_client_token: clientToken
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'create')
+        }
+        return data
+      }
+
+      // Demo fallback with shared sequence starting at 7251
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const existing = raw ? JSON.parse(raw) : []
+      const existingTokenDoc = existing.find((d) => d.client_token === clientToken)
+      if (existingTokenDoc) return existingTokenDoc
+
+      const nextNum = existing.reduce((max, d) => Math.max(max, Number(d.document_number) || 7250), 7250) + 1
+      const computedItems = validation.normalizedItems.map((it, idx) => ({
+        id: `demo-bi-${Date.now()}-${idx}`,
+        line_order: idx + 1,
+        ...it,
+        amount: calculateBillingLineAmount(it.quantity, it.rate)
+      }))
+      const totals = calculateBillingTotals(computedItems, Boolean(input.gst_enabled))
+      const nowIso = new Date().toISOString()
+
+      const createdDoc = {
+        id: `demo-doc-${Date.now()}`,
+        document_number: nextNum,
+        document_type: input.document_type,
+        source_type: input.source_type,
+        enquiry_id: input.source_type === 'enquiry' ? input.enquiry_id : null,
+        enquiry_number_snapshot: input.enquiry_number_snapshot || null,
+        customer_name: String(input.customer_name || '').trim(),
+        customer_phone: String(input.customer_phone || '').trim() || null,
+        customer_email: String(input.customer_email || '').trim() || null,
+        customer_company: String(input.customer_company || '').trim() || null,
+        customer_address: String(input.customer_address || '').trim() || null,
+        original_work_summary: String(input.original_work_summary || '').trim() || null,
+        remarks: String(input.remarks || '').trim() || null,
+        ...totals,
+        status: 'issued',
+        client_token: clientToken,
+        created_by: adminUser?.id || 'demo-admin',
+        created_by_name: adminUser?.fullName || 'Staff',
+        created_by_role: adminUser?.role || 'superadmin',
+        created_by_employee_code: adminUser?.employee_code || null,
+        created_at: nowIso,
+        items: computedItems
+      }
+      localStorage.setItem('ars_demo_billing_docs_v1', JSON.stringify([createdDoc, ...existing]))
+      return createdDoc
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const cancelBillingDocument = useCallback(
+    async ({ documentId, reason }) => {
+      if (!canCancelBillingDocuments(adminUser)) {
+        throw new Error('Access denied: Cancelling Invoice / Challan documents is restricted to Superadmin only.')
+      }
+
+      const cleanReason = String(reason || '').trim()
+      if (cleanReason.length < 5) {
+        throw new Error('Cancellation reason must be at least 5 characters.')
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('cancel_billing_document', {
+          p_document_id: documentId,
+          p_reason: cleanReason
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'cancel')
+        }
+        return data
+      }
+
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const existing = raw ? JSON.parse(raw) : []
+      const updated = existing.map((d) =>
+        d.id === documentId
+          ? {
+              ...d,
+              status: 'cancelled',
+              cancelled_by: adminUser?.id || 'demo-superadmin',
+              cancelled_by_name: adminUser?.fullName || 'Superadmin',
+              cancelled_by_role: 'superadmin',
+              cancelled_at: new Date().toISOString(),
+              cancellation_reason: cleanReason
+            }
+          : d
+      )
+      localStorage.setItem('ars_demo_billing_docs_v1', JSON.stringify(updated))
+      return updated.find((d) => d.id === documentId)
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const recordBillingDocumentPrint = useCallback(
+    async (documentId) => {
+      if (!canViewBillingDocuments(adminUser)) return null
+      if (isLiveDatabase && supabase) {
+        const { data, error } = await supabase.rpc('record_billing_document_print', {
+          p_document_id: documentId
+        })
+        if (error) {
+          console.warn('Print audit log failed:', error)
+          return null
+        }
+        return data
+      }
+      return { success: true, document_id: documentId, printed_at: new Date().toISOString() }
+    },
+    [isLiveDatabase, adminUser]
   )
 
   // 7. Fetch Activity History for an Enquiry (All Active Admins)
@@ -5311,6 +5531,11 @@ export function AdminDataProvider({ children }) {
     fetchEnquiryReceivedItems,
     recordEnquiryReceivedItems,
     correctEnquiryReceivedItem,
+    fetchBillingDocuments,
+    fetchBillingDocumentById,
+    createBillingDocument,
+    cancelBillingDocument,
+    recordBillingDocumentPrint,
 
     // Enquiry Employee Assignment (Phase 4)
     selfAssignEnquiry,

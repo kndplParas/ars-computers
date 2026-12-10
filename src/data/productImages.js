@@ -41,9 +41,9 @@ import cctvCpPlusDome from '../assets/WhatsApp Image 2026-10-21 at 4.57.14 PM (2
 import cctvWifiBullet from '../assets/WhatsApp Image 2026-10-21 at 4.57.14 PM (1).jpeg'
 import cctvHikvision4kBullet from '../assets/WhatsApp Image 2026-10-21 at 4.57.13 PM.jpeg'
 import cctvDvr4Ch from '../assets/WhatsApp Image 2026-10-21 at 5.20.14 PM.jpeg'
-import cctvKit4Ch from '../assets/Gemini_Generated_Image_syg1dgsyg1dgsyg1.png'
+import cctvKit4Ch from '../assets/prod-cctv-kit-4ch.jpg'
 import cctvKit8Ch from '../assets/WhatsApp Image 2026-11-19 at 2.50.15 PM.jpeg'
-import cctvKit16Ch from '../assets/Gemini_Generated_Image_syg1dgsyg1dgsyg1 (1).png'
+import cctvKit16Ch from '../assets/prod-cctv-kit-16ch.jpg'
 import cctvPtzCpPlus360 from '../assets/WhatsApp Image 2026-10-21 at 4.57.14 PM.jpeg'
 
 // ============================================================================

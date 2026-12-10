@@ -99,7 +99,7 @@ export default function RaiseEnquiryPage() {
                 Need immediate emergency hardware assistance?
               </div>
               <div style={{ fontSize: '0.82rem', color: '#64748b' }}>
-                Reach our technical helpdesk directly: <strong>+91 94111 02706</strong> or visit our Bareilly showroom.
+                Reach our technical helpdesk directly: <strong>+91 7078382213</strong>, or visit our Rudrapur store.
               </div>
             </div>
             <div style={{ display: 'flex', gap: '10px' }}>

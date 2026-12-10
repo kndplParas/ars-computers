@@ -2,10 +2,10 @@ import { useState, useEffect, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { fetchPublicCatalog, getInstantCatalog } from '../lib/catalog'
 import { CATEGORY_BACKGROUND_IMAGES } from '../data/categories'
-import serviceCustomPcImg from '../assets/Gemini_Generated_Image_qx3vpzqx3vpzqx3v.png'
-import serviceCctvImg from '../assets/Gemini_Generated_Image_t9ckf7t9ckf7t9ck.png'
-import serviceBiometricImg from '../assets/Gemini_Generated_Image_t9ckf7t9ckf7t9ck (1).png'
-import servicePrinterImg from '../assets/Gemini_Generated_Image_qx3vpzqx3vpzqx3v (4).png'
+import serviceCustomPcImg from '../assets/service-custom-pc.jpg'
+import serviceCctvImg from '../assets/service-cctv.jpg'
+import serviceBiometricImg from '../assets/service-biometric.jpg'
+import servicePrinterImg from '../assets/service-printer.jpg'
 import SiteHeader from '../components/SiteHeader'
 import SiteFooter from '../components/SiteFooter'
 import '../App.css'
@@ -515,6 +515,7 @@ function CustomerHomePage() {
                         alt={category.title}
                         className="category-card-image"
                         loading="lazy"
+                        decoding="async"
                       />
                     ) : (
                       <div className="category-card-image-placeholder">
@@ -597,6 +598,7 @@ function CustomerHomePage() {
                       alt="Custom PC Assembly & Upgrades"
                       className="service-card-image"
                       loading="lazy"
+                      decoding="async"
                     />
                     <div className="service-card-image-overlay" aria-hidden="true" />
                   </div>
@@ -634,6 +636,7 @@ function CustomerHomePage() {
                       alt="CCTV Surveillance Setup & AMC"
                       className="service-card-image"
                       loading="lazy"
+                      decoding="async"
                     />
                     <div className="service-card-image-overlay" aria-hidden="true" />
                   </div>
@@ -671,6 +674,7 @@ function CustomerHomePage() {
                       alt="Biometric Machine & Access Control"
                       className="service-card-image"
                       loading="lazy"
+                      decoding="async"
                     />
                     <div className="service-card-image-overlay" aria-hidden="true" />
                   </div>
@@ -708,6 +712,7 @@ function CustomerHomePage() {
                       alt="Printer Care, Refills & Servicing"
                       className="service-card-image"
                       loading="lazy"
+                      decoding="async"
                     />
                     <div className="service-card-image-overlay" aria-hidden="true" />
                   </div>

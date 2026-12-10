@@ -20,6 +20,7 @@ import {
 import CustomerEmailModal from '../../components/admin/CustomerEmailModal'
 import CreateEnquiryModal from '../../components/admin/CreateEnquiryModal'
 import EnquiryReceivedItemsSection from '../../components/admin/EnquiryReceivedItemsSection'
+import EnquiryBillingDocumentsSection from '../../components/admin/EnquiryBillingDocumentsSection'
 import { normalizeIndianPhone10Digit } from '../../utils/customerCrmAggregator'
 import { SERVICE_CATEGORY_GROUPS } from '../../data/mockServiceRequests'
 import {
@@ -5213,6 +5214,11 @@ export default function AdminEnquiriesPage() {
                 <EnquiryReceivedItemsSection
                   enquiry={selectedEnquiry}
                   onItemsMutated={() => reloadActivities && reloadActivities(selectedEnquiry.id)}
+                  onNotify={showNotification}
+                />
+
+                <EnquiryBillingDocumentsSection
+                  enquiry={selectedEnquiry}
                   onNotify={showNotification}
                 />
 
