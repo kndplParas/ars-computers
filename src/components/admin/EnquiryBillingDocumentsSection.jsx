@@ -2,16 +2,20 @@ import { useState, useEffect, useCallback } from 'react'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
 import CreateInvoiceChallanModal from './CreateInvoiceChallanModal'
+import ReceiveInvoicePaymentModal from './ReceiveInvoicePaymentModal'
 import InvoiceChallanPrintModal from './InvoiceChallanPrintModal'
 import {
   canViewBillingDocuments,
   canCreateBillingDocuments,
-  formatBillingINR
+  shouldShowInvoiceReceivedButton,
+  computeInvoicePaymentSummary,
+  formatBillingINR,
+  getBillingDisplayNumber
 } from '../../utils/invoiceChallanHelper'
 
 export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
   const { adminUser } = useAdminAuth()
-  const { fetchBillingDocuments, fetchBillingDocumentById } = useAdminData()
+  const { fetchBillingDocuments, fetchBillingDocumentById, recordBillingDocumentPrint } = useAdminData()
 
   const canView = canViewBillingDocuments(adminUser)
   const canCreate = canCreateBillingDocuments(adminUser)
@@ -21,6 +25,7 @@ export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
   const [isCreateOpen, setIsCreateOpen] = useState(false)
   const [activeDoc, setActiveDoc] = useState(null)
   const [isPrintOpen, setIsPrintOpen] = useState(false)
+  const [paymentDoc, setPaymentDoc] = useState(null)
 
   const loadLinkedDocs = useCallback(async () => {
     if (!enquiry?.id || !canView || typeof fetchBillingDocuments !== 'function') return
@@ -44,7 +49,7 @@ export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
 
   if (!enquiry || !canView) return null
 
-  const handleOpenDoc = async (docSummary) => {
+  const handleOpenDoc = async (docSummary, autoPrint = false) => {
     try {
       const full =
         typeof fetchBillingDocumentById === 'function'
@@ -52,8 +57,28 @@ export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
           : docSummary
       setActiveDoc(full)
       setIsPrintOpen(true)
+      if (autoPrint) {
+        if (typeof recordBillingDocumentPrint === 'function') {
+          recordBillingDocumentPrint(full.id).catch(() => {})
+        }
+        if (typeof window !== 'undefined' && typeof window.print === 'function') {
+          setTimeout(() => window.print(), 250)
+        }
+      }
     } catch (err) {
       if (onNotify) onNotify(err?.message || 'Unable to load document.', 'error')
+    }
+  }
+
+  const handleOpenPay = async (docSummary) => {
+    try {
+      const full =
+        typeof fetchBillingDocumentById === 'function'
+          ? await fetchBillingDocumentById(docSummary.id)
+          : docSummary
+      setPaymentDoc(full)
+    } catch (err) {
+      if (onNotify) onNotify(err?.message || 'Unable to load invoice.', 'error')
     }
   }
 
@@ -116,21 +141,56 @@ export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
               }}
             >
               <div>
-                <strong>#{doc.document_number}</strong> ({doc.document_type.toUpperCase()}) •{' '}
+                <strong>#{getBillingDisplayNumber(doc)}</strong>
+                {doc.status !== 'cancelled' && doc.active_document_number && doc.document_number && Number(doc.active_document_number) !== Number(doc.document_number)
+                  ? ` (Orig. #${doc.document_number})`
+                  : ''}
+                {Number(doc.current_version) > 1 ? ` (v${doc.current_version})` : ''} ({doc.document_type.toUpperCase()}) •{' '}
                 <strong>{formatBillingINR(doc.grand_total)}</strong>{' '}
-                {doc.gst_enabled ? '(incl. 18% GST)' : '(No GST)'} •{' '}
+                {doc.gst_enabled ? '(incl. 18% GST)' : '(No GST)'}
+                {(doc.document_type === 'invoice' || doc.document_type === 'challan') && (() => {
+                  const ps = computeInvoicePaymentSummary(doc.grand_total, doc.payments, doc.total_received)
+                  return (
+                    <>
+                      {' '}• <strong>{ps.payment_status}</strong>
+                      {ps.total_received > 0 ? ` (Rec: ${formatBillingINR(ps.total_received)})` : ''}
+                      {ps.remaining_balance > 0 ? ` (Bal: ${formatBillingINR(ps.remaining_balance)})` : ''}
+                    </>
+                  )
+                })()}{' '}
+                •{' '}
                 <span style={{ color: doc.status === 'cancelled' ? '#b91c1c' : '#166534', fontWeight: 700 }}>
-                  {doc.status.toUpperCase()}
+                  {doc.status === 'cancelled' ? 'CANCELLED (BIN)' : doc.status.toUpperCase()}
                 </span>
               </div>
-              <button
-                type="button"
-                className="btn-outline btn-sm"
-                onClick={() => handleOpenDoc(doc)}
-                style={{ padding: '3px 9px', fontSize: '0.75rem' }}
-              >
-                👁️ View / Print
-              </button>
+              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={() => handleOpenDoc(doc, false)}
+                  style={{ padding: '3px 9px', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+                >
+                  👁️ View
+                </button>
+                <button
+                  type="button"
+                  className="btn-outline btn-sm"
+                  onClick={() => handleOpenDoc(doc, true)}
+                  style={{ padding: '3px 9px', fontSize: '0.75rem', whiteSpace: 'nowrap' }}
+                >
+                  🖨️ Print
+                </button>
+                {shouldShowInvoiceReceivedButton(adminUser, doc) && (
+                  <button
+                    type="button"
+                    className="btn-outline btn-sm billing-register-received-btn"
+                    onClick={() => handleOpenPay(doc)}
+                    style={{ padding: '3px 9px', fontSize: '0.75rem', color: '#166534', borderColor: '#86efac', background: '#f0fdf4', fontWeight: 700, whiteSpace: 'nowrap' }}
+                  >
+                    💰 Received
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -158,6 +218,20 @@ export default function EnquiryBillingDocumentsSection({ enquiry, onNotify }) {
         onClose={() => setIsPrintOpen(false)}
         onCancelled={(updated) => {
           if (updated) setActiveDoc(updated)
+          loadLinkedDocs()
+        }}
+        onUpdated={(updated) => {
+          if (updated) setActiveDoc(updated)
+          loadLinkedDocs()
+        }}
+      />
+
+      <ReceiveInvoicePaymentModal
+        documentRecord={paymentDoc}
+        isOpen={Boolean(paymentDoc)}
+        onClose={() => setPaymentDoc(null)}
+        onRecorded={(updated) => {
+          if (updated && activeDoc?.id === updated.id) setActiveDoc(updated)
           loadLinkedDocs()
         }}
       />

@@ -3,11 +3,15 @@ import AdminLayout from '../../components/admin/AdminLayout'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
 import CreateInvoiceChallanModal from '../../components/admin/CreateInvoiceChallanModal'
+import ReceiveInvoicePaymentModal from '../../components/admin/ReceiveInvoicePaymentModal'
 import InvoiceChallanPrintModal from '../../components/admin/InvoiceChallanPrintModal'
 import {
   canViewBillingDocuments,
   canCreateBillingDocuments,
-  canCancelBillingDocuments,
+  canRestoreBillingDocuments,
+  getBillingDisplayNumber,
+  shouldShowInvoiceReceivedButton,
+  computeInvoicePaymentSummary,
   filterBillingDocuments,
   formatBillingINR
 } from '../../utils/invoiceChallanHelper'
@@ -23,19 +27,22 @@ function formatShortDate(iso) {
   })
 }
 
-export default function AdminInvoiceChallanPage() {
+export default function AdminInvoiceChallanPage({ initialDocuments = [] } = {}) {
   const { adminUser } = useAdminAuth()
   const {
     fetchBillingDocuments,
     fetchBillingDocumentById,
-    recordBillingDocumentPrint
+    recordBillingDocumentPrint,
+    restoreBillingDocument
   } = useAdminData()
 
   const canView = canViewBillingDocuments(adminUser)
   const canCreate = canCreateBillingDocuments(adminUser)
-  const canCancel = canCancelBillingDocuments(adminUser)
+  const canRestore = canRestoreBillingDocuments(adminUser)
 
-  const [documents, setDocuments] = useState([])
+  const [documents, setDocuments] = useState(initialDocuments)
+  const [registerTab, setRegisterTab] = useState('active')
+  const [restoringId, setRestoringId] = useState(null)
   const [isLoading, setIsLoading] = useState(false)
   const [errorMessage, setErrorMessage] = useState(null)
 
@@ -43,11 +50,11 @@ export default function AdminInvoiceChallanPage() {
   const [dateFilter, setDateFilter] = useState('all')
   const [typeFilter, setTypeFilter] = useState('all')
   const [sourceFilter, setSourceFilter] = useState('all')
-  const [statusFilter, setStatusFilter] = useState('all')
 
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false)
   const [activeDocument, setActiveDocument] = useState(null)
   const [isPrintModalOpen, setIsPrintModalOpen] = useState(false)
+  const [paymentDocument, setPaymentDocument] = useState(null)
 
   const loadDocuments = useCallback(async () => {
     if (!canView || typeof fetchBillingDocuments !== 'function') return
@@ -67,25 +74,34 @@ export default function AdminInvoiceChallanPage() {
     loadDocuments()
   }, [loadDocuments])
 
+  const activeDocuments = useMemo(
+    () => documents.filter((d) => String(d?.status || '').toLowerCase().trim() !== 'cancelled'),
+    [documents]
+  )
+  const binDocuments = useMemo(
+    () => documents.filter((d) => String(d?.status || '').toLowerCase().trim() === 'cancelled'),
+    [documents]
+  )
+
   const filteredDocuments = useMemo(() => {
-    return filterBillingDocuments(documents, {
+    const baseList = registerTab === 'bin' ? binDocuments : activeDocuments
+    return filterBillingDocuments(baseList, {
       searchQuery,
       documentType: typeFilter,
       sourceType: sourceFilter,
-      status: statusFilter,
+      status: registerTab === 'bin' ? 'cancelled' : 'issued',
       dateFilter
     })
-  }, [documents, searchQuery, typeFilter, sourceFilter, statusFilter, dateFilter])
+  }, [registerTab, activeDocuments, binDocuments, searchQuery, typeFilter, sourceFilter, dateFilter])
 
   const metrics = useMemo(() => {
-    const total = documents.length
-    const invoices = documents.filter((d) => d.document_type === 'invoice').length
-    const challans = documents.filter((d) => d.document_type === 'challan').length
-    const issuedValue = documents
-      .filter((d) => d.status === 'issued')
+    const total = activeDocuments.length
+    const invoices = activeDocuments.filter((d) => d.document_type === 'invoice').length
+    const challans = activeDocuments.filter((d) => d.document_type === 'challan').length
+    const issuedValue = activeDocuments
       .reduce((acc, d) => acc + (Number(d.grand_total) || 0), 0)
-    return { total, invoices, challans, issuedValue }
-  }, [documents])
+    return { total, invoices, challans, issuedValue, binCount: binDocuments.length }
+  }, [activeDocuments, binDocuments])
 
   const handleOpenDocument = async (docSummary, autoPrint = false) => {
     try {
@@ -105,6 +121,33 @@ export default function AdminInvoiceChallanPage() {
       }
     } catch (err) {
       setErrorMessage(err?.message || 'Unable to load document details.')
+    }
+  }
+
+  const handleOpenPayment = async (docSummary) => {
+    try {
+      const fullDoc =
+        typeof fetchBillingDocumentById === 'function'
+          ? await fetchBillingDocumentById(docSummary.id)
+          : docSummary
+      setPaymentDocument(fullDoc || docSummary)
+    } catch (err) {
+      setErrorMessage(err?.message || 'Unable to load invoice for payment.')
+    }
+  }
+
+  const handleRestoreDocument = async (doc) => {
+    if (!canRestore || typeof restoreBillingDocument !== 'function' || restoringId) return
+    setRestoringId(doc.id)
+    setErrorMessage(null)
+    try {
+      const restored = await restoreBillingDocument(doc.id)
+      if (restored && activeDocument?.id === restored.id) setActiveDocument(restored)
+      await loadDocuments()
+    } catch (err) {
+      setErrorMessage(err?.message || 'Unable to restore cancelled document.')
+    } finally {
+      setRestoringId(null)
     }
   }
 
@@ -168,6 +211,33 @@ export default function AdminInvoiceChallanPage() {
           </div>
         </div>
 
+        {/* Active Register vs Bin (Cancelled) Tabs */}
+        <div style={{ display: 'flex', gap: '8px', marginBottom: '12px', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            className={registerTab === 'active' ? 'btn-primary btn-sm' : 'btn-outline btn-sm'}
+            onClick={() => setRegisterTab('active')}
+            style={{ padding: '7px 14px', fontSize: '0.84rem', fontWeight: 700 }}
+          >
+            📄 Active Register ({metrics.total})
+          </button>
+          <button
+            type="button"
+            className={registerTab === 'bin' ? 'btn-primary btn-sm' : 'btn-outline btn-sm'}
+            onClick={() => setRegisterTab('bin')}
+            style={{
+              padding: '7px 14px',
+              fontSize: '0.84rem',
+              fontWeight: 700,
+              ...(registerTab === 'bin'
+                ? { background: '#b91c1c', borderColor: '#b91c1c', color: '#ffffff' }
+                : { color: '#991b1b', borderColor: '#fecaca', background: '#fef2f2' })
+            }}
+          >
+            🗑️ Bin / Cancelled ({metrics.binCount})
+          </button>
+        </div>
+
         {/* Search & Filters Bar */}
         <div
           style={{
@@ -224,17 +294,6 @@ export default function AdminInvoiceChallanPage() {
             <option value="last_7_days">Last 7 Days</option>
             <option value="this_month">This Month</option>
           </select>
-          <select
-            className="admin-select"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            style={{ height: '38px' }}
-            aria-label="Filter by status"
-          >
-            <option value="all">All Statuses</option>
-            <option value="issued">Issued</option>
-            <option value="cancelled">Cancelled</option>
-          </select>
         </div>
 
         {errorMessage && (
@@ -251,75 +310,141 @@ export default function AdminInvoiceChallanPage() {
             </div>
           ) : filteredDocuments.length === 0 ? (
             <div style={{ padding: '40px 20px', textAlign: 'center', color: '#64748b' }}>
-              <strong>No documents found.</strong>{' '}
-              {canCreate ? 'Click "Create New Document" to issue your first Invoice or Challan.' : ''}
+              <strong>{registerTab === 'bin' ? 'No cancelled documents in Bin.' : 'No active documents found.'}</strong>{' '}
+              {registerTab === 'active' && canCreate ? 'Click "Create New Document" to issue your first Invoice or Challan.' : ''}
             </div>
           ) : (
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.86rem', textAlign: 'left' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', textAlign: 'left' }}>
               <thead>
-                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '0.76rem', textTransform: 'uppercase' }}>
-                  <th style={{ padding: '12px 14px' }}>Doc No.</th>
-                  <th style={{ padding: '12px 14px' }}>Type</th>
-                  <th style={{ padding: '12px 14px' }}>Date</th>
-                  <th style={{ padding: '12px 14px' }}>Customer</th>
-                  <th style={{ padding: '12px 14px' }}>Enquiry No.</th>
-                  <th style={{ padding: '12px 14px' }}>GST</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'right' }}>Total</th>
-                  <th style={{ padding: '12px 14px' }}>Status</th>
-                  <th style={{ padding: '12px 14px', textAlign: 'right' }}>Actions</th>
+                <tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0', color: '#475569', fontSize: '0.72rem', textTransform: 'uppercase' }}>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Doc No.</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Type</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Date</th>
+                  <th style={{ padding: '10px 6px' }}>Customer</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Enquiry No.</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>GST</th>
+                  <th style={{ padding: '10px 6px', textAlign: 'right', whiteSpace: 'nowrap' }}>Total</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Payment</th>
+                  <th style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>Status</th>
+                  <th style={{ padding: '10px 6px', textAlign: 'right', position: 'sticky', right: 0, background: '#f8fafc', boxShadow: '-4px 0 6px -4px rgba(15,23,42,0.08)', whiteSpace: 'nowrap' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredDocuments.map((doc) => {
-                  const isCancelled = doc.status === 'cancelled'
+                  const isCancelled = String(doc.status || '').toLowerCase().trim() === 'cancelled'
+                  const isInvoice = String(doc.document_type || '').toLowerCase().trim() === 'invoice'
+                  const showReceived = shouldShowInvoiceReceivedButton(adminUser, doc)
+                  const displayNum = getBillingDisplayNumber(doc)
+                  const hasShiftedNumber =
+                    !isCancelled &&
+                    doc.active_document_number &&
+                    doc.document_number &&
+                    Number(doc.active_document_number) !== Number(doc.document_number)
+                  const paySummary =
+                    isInvoice || String(doc.document_type || '').toLowerCase().trim() === 'challan'
+                      ? computeInvoicePaymentSummary(doc.grand_total, doc.payments, doc.total_received)
+                      : null
+                  const versionNum = Number(doc.current_version) || 1
                   return (
                     <tr key={doc.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
-                      <td style={{ padding: '12px 14px', fontWeight: 800, color: '#0f172a' }}>
-                        #{doc.document_number}
+                      <td style={{ padding: '10px 6px', fontWeight: 800, color: '#0f172a', whiteSpace: 'nowrap' }}>
+                        <div>
+                          #{displayNum}
+                          {versionNum > 1 && (
+                            <span style={{ marginLeft: '5px', fontSize: '0.68rem', fontWeight: 700, padding: '1px 5px', borderRadius: '4px', background: '#e0f2fe', color: '#0369a1' }}>
+                              v{versionNum}
+                            </span>
+                          )}
+                        </div>
+                        {hasShiftedNumber && (
+                          <div style={{ fontSize: '0.66rem', fontWeight: 600, color: '#64748b', marginTop: '1px' }}>
+                            Orig. #{doc.document_number}
+                          </div>
+                        )}
                       </td>
-                      <td style={{ padding: '12px 14px' }}>
+                      <td style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>
                         <span
                           style={{
-                            padding: '2px 8px',
+                            padding: '2px 7px',
                             borderRadius: '6px',
-                            fontSize: '0.74rem',
+                            fontSize: '0.72rem',
                             fontWeight: 700,
-                            background: doc.document_type === 'invoice' ? '#dbeafe' : '#fef3c7',
-                            color: doc.document_type === 'invoice' ? '#1e40af' : '#92400e',
+                            background: isInvoice ? '#dbeafe' : '#fef3c7',
+                            color: isInvoice ? '#1e40af' : '#92400e',
                             textTransform: 'uppercase'
                           }}
                         >
                           {doc.document_type}
                         </span>
                       </td>
-                      <td style={{ padding: '12px 14px', color: '#475569', whiteSpace: 'nowrap' }}>
+                      <td style={{ padding: '10px 6px', color: '#475569', whiteSpace: 'nowrap' }}>
                         {formatShortDate(doc.created_at)}
                       </td>
-                      <td style={{ padding: '12px 14px' }}>
+                      <td style={{ padding: '10px 6px', maxWidth: '150px' }}>
                         <div style={{ fontWeight: 600, color: '#0f172a' }}>{doc.customer_name}</div>
-                        <div style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                        <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
                           {doc.customer_phone || '—'}
                         </div>
                       </td>
-                      <td style={{ padding: '12px 14px', color: '#334155' }}>
+                      <td style={{ padding: '10px 6px', color: '#334155', whiteSpace: 'nowrap' }}>
                         {doc.enquiry_number_snapshot || <span style={{ color: '#94a3b8' }}>Direct</span>}
                       </td>
-                      <td style={{ padding: '12px 14px' }}>
+                      <td style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>
                         {doc.gst_enabled ? (
-                          <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#0369a1' }}>18% GST</span>
+                          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#0369a1' }}>18% GST</span>
                         ) : (
-                          <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>No GST</span>
+                          <span style={{ fontSize: '0.72rem', color: '#94a3b8' }}>No GST</span>
                         )}
                       </td>
-                      <td style={{ padding: '12px 14px', textAlign: 'right', fontWeight: 700, color: '#0f172a' }}>
+                      <td style={{ padding: '10px 6px', textAlign: 'right', fontWeight: 700, color: '#0f172a', whiteSpace: 'nowrap' }}>
                         {formatBillingINR(doc.grand_total)}
                       </td>
-                      <td style={{ padding: '12px 14px' }}>
+                      <td style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>
+                        {paySummary && (!isCancelled || paySummary.total_received > 0) ? (
+                          <div>
+                            <span
+                              style={{
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                fontSize: '0.7rem',
+                                fontWeight: 700,
+                                background:
+                                  paySummary.payment_status === 'Paid'
+                                    ? '#dcfce7'
+                                    : paySummary.payment_status === 'Partially Paid'
+                                      ? '#fef3c7'
+                                      : '#fee2e2',
+                                color:
+                                  paySummary.payment_status === 'Paid'
+                                    ? '#166534'
+                                    : paySummary.payment_status === 'Partially Paid'
+                                      ? '#92400e'
+                                      : '#991b1b'
+                              }}
+                            >
+                              {paySummary.payment_status}
+                            </span>
+                            {paySummary.total_received > 0 && (
+                              <div style={{ fontSize: '0.7rem', color: '#166534', marginTop: '2px' }}>
+                                Rec: {formatBillingINR(paySummary.total_received)}
+                              </div>
+                            )}
+                            {paySummary.remaining_balance > 0 && (
+                              <div style={{ fontSize: '0.7rem', color: '#64748b', marginTop: '1px' }}>
+                                Bal: {formatBillingINR(paySummary.remaining_balance)}
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: '0.74rem', color: '#94a3b8' }}>—</span>
+                        )}
+                      </td>
+                      <td style={{ padding: '10px 6px', whiteSpace: 'nowrap' }}>
                         <span
                           style={{
-                            padding: '2px 8px',
+                            padding: '2px 7px',
                             borderRadius: '999px',
-                            fontSize: '0.72rem',
+                            fontSize: '0.7rem',
                             fontWeight: 700,
                             background: isCancelled ? '#fee2e2' : '#dcfce7',
                             color: isCancelled ? '#991b1b' : '#166534',
@@ -328,34 +453,52 @@ export default function AdminInvoiceChallanPage() {
                         >
                           {doc.status}
                         </span>
+                        {isCancelled && doc.cancellation_reason && (
+                          <div style={{ fontSize: '0.66rem', color: '#991b1b', maxWidth: '130px', overflow: 'hidden', textOverflow: 'ellipsis', marginTop: '2px' }} title={doc.cancellation_reason}>
+                            {doc.cancelled_by_name ? `${doc.cancelled_by_name}: ` : ''}{doc.cancellation_reason}
+                          </div>
+                        )}
                       </td>
-                      <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                        <button
-                          type="button"
-                          className="btn-outline btn-sm"
-                          onClick={() => handleOpenDocument(doc, false)}
-                          style={{ padding: '4px 8px', fontSize: '0.76rem', marginRight: '4px' }}
-                        >
-                          👁️ View
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-outline btn-sm"
-                          onClick={() => handleOpenDocument(doc, true)}
-                          style={{ padding: '4px 8px', fontSize: '0.76rem', marginRight: canCancel && !isCancelled ? '4px' : 0 }}
-                        >
-                          🖨️ Print
-                        </button>
-                        {canCancel && !isCancelled && (
+                      <td style={{ padding: '10px 6px', textAlign: 'right', position: 'sticky', right: 0, background: '#ffffff', boxShadow: '-4px 0 6px -4px rgba(15,23,42,0.08)' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '4px', flexWrap: 'nowrap' }}>
                           <button
                             type="button"
                             className="btn-outline btn-sm"
                             onClick={() => handleOpenDocument(doc, false)}
-                            style={{ padding: '4px 8px', fontSize: '0.76rem', color: '#b91c1c', borderColor: '#fecaca' }}
+                            style={{ padding: '4px 7px', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
                           >
-                            🚫 Cancel
+                            👁️ View
                           </button>
-                        )}
+                          <button
+                            type="button"
+                            className="btn-outline btn-sm"
+                            onClick={() => handleOpenDocument(doc, true)}
+                            style={{ padding: '4px 7px', fontSize: '0.74rem', whiteSpace: 'nowrap' }}
+                          >
+                            🖨️ Print
+                          </button>
+                          {showReceived && (
+                            <button
+                              type="button"
+                              className="btn-outline btn-sm billing-register-received-btn"
+                              onClick={() => handleOpenPayment(doc)}
+                              style={{ padding: '4px 7px', fontSize: '0.74rem', color: '#166534', borderColor: '#86efac', background: '#f0fdf4', fontWeight: 700, whiteSpace: 'nowrap' }}
+                            >
+                              💰 Received
+                            </button>
+                          )}
+                          {isCancelled && canRestore && (
+                            <button
+                              type="button"
+                              className="btn-outline btn-sm billing-register-restore-btn"
+                              disabled={restoringId === doc.id}
+                              onClick={() => handleRestoreDocument(doc)}
+                              style={{ padding: '4px 7px', fontSize: '0.74rem', color: '#1d4ed8', borderColor: '#93c5fd', background: '#eff6ff', fontWeight: 700, whiteSpace: 'nowrap' }}
+                            >
+                              {restoringId === doc.id ? 'Restoring...' : '♻️ Restore'}
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   )
@@ -383,6 +526,27 @@ export default function AdminInvoiceChallanPage() {
           onClose={() => setIsPrintModalOpen(false)}
           onCancelled={(updated) => {
             if (updated) setActiveDocument(updated)
+            loadDocuments()
+          }}
+          onUpdated={(updated) => {
+            if (updated) setActiveDocument(updated)
+            loadDocuments()
+          }}
+          onRestored={(updated) => {
+            if (updated) setActiveDocument(updated)
+            loadDocuments()
+          }}
+        />
+
+        <ReceiveInvoicePaymentModal
+          documentRecord={paymentDocument}
+          isOpen={Boolean(paymentDocument)}
+          onClose={() => setPaymentDocument(null)}
+          onRecorded={(updated) => {
+            if (updated?.id) {
+              setDocuments((prev) => prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)))
+              if (activeDocument?.id === updated.id) setActiveDocument(updated)
+            }
             loadDocuments()
           }}
         />

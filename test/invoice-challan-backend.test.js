@@ -177,3 +177,115 @@ test('9. Trigger ordering audit: every trigger function is defined with RETURNS 
     assert.ok(fnMatch.index < triggerIdx, `Trigger function ${fnName} must be defined before CREATE TRIGGER`)
   }
 })
+
+test('10. Migration 20261211000001 enforces version history, append-only payments, role security, and overpayment protection', () => {
+  const v2Sql = fs.readFileSync(
+    path.join(repoRoot, 'supabase/migrations/20261211000001_invoice_challan_versions_and_payments.sql'),
+    'utf8'
+  )
+
+  // Append-only version & payment tables
+  assert.match(v2Sql, /CREATE TABLE IF NOT EXISTS public\.billing_document_versions/)
+  assert.match(v2Sql, /CREATE TABLE IF NOT EXISTS public\.billing_document_payments/)
+  assert.match(v2Sql, /REVOKE ALL ON TABLE public\.billing_document_versions FROM PUBLIC, anon, authenticated;/)
+  assert.match(v2Sql, /REVOKE ALL ON TABLE public\.billing_document_payments FROM PUBLIC, anon, authenticated;/)
+  assert.match(v2Sql, /BEFORE UPDATE OR DELETE ON public\.billing_document_versions/)
+  assert.match(v2Sql, /BEFORE UPDATE OR DELETE ON public\.billing_document_payments/)
+  assert.match(v2Sql, /REVOKE ALL ON TABLE ars_internal\.active_billing_edits FROM PUBLIC, anon, authenticated;/)
+
+  // Document number cannot be mutated & edit_billing_document preserves document_number
+  assert.match(v2Sql, /OLD\.document_number IS DISTINCT FROM NEW\.document_number/)
+  assert.match(v2Sql, /CREATE OR REPLACE FUNCTION public\.edit_billing_document\(/)
+  const editFnBody = v2Sql.slice(
+    v2Sql.indexOf('CREATE OR REPLACE FUNCTION public.edit_billing_document('),
+    v2Sql.indexOf('CREATE OR REPLACE FUNCTION public.record_billing_invoice_payment(')
+  )
+  assert.doesNotMatch(editFnBody, /nextval/i)
+  assert.match(editFnBody, /v_doc\.status = 'cancelled'/)
+  assert.match(editFnBody, /v_grand_total < v_paid_so_far/)
+  assert.match(editFnBody, /'superadmin', 'admin', 'hr', 'account'/)
+  assert.match(editFnBody, /'BILLING_DOCUMENT_EDITED'/)
+
+  // Payment modes, overpayment guard, and support for both Invoice & Challan
+  assert.match(v2Sql, /'Cash', 'UPI', 'Bank Transfer', 'Card', 'Other'/)
+  assert.match(v2Sql, /v_doc\.document_type NOT IN \('invoice', 'challan'\)/)
+  assert.doesNotMatch(v2Sql, /IF v_doc\.document_type = 'invoice' THEN/)
+  assert.match(v2Sql, /Overpayment prevented/)
+  assert.match(v2Sql, /'BILLING_PAYMENT_RECORDED'/)
+  assert.match(v2Sql, /NOTIFY pgrst, 'reload schema';/)
+})
+
+test('11. Migration 20261212000001 enforces dual-identifier active series, transactional compaction, Bin, and Superadmin-only restore', () => {
+  const v3Sql = fs.readFileSync(
+    path.join(repoRoot, 'supabase/migrations/20261212000001_invoice_challan_bin_and_active_series.sql'),
+    'utf8'
+  )
+
+  // Schema & partial unique index
+  assert.match(v3Sql, /ADD COLUMN IF NOT EXISTS active_document_number BIGINT/)
+  assert.match(v3Sql, /CREATE UNIQUE INDEX IF NOT EXISTS uq_billing_active_document_number/)
+  assert.match(v3Sql, /WHERE status = 'issued' AND active_document_number IS NOT NULL/)
+  assert.match(v3Sql, /billing_documents_active_num_status_check/)
+
+  // Narrowly scoped internal ledgers & trigger MUST exist BEFORE backfill UPDATE
+  assert.match(v3Sql, /CREATE TABLE IF NOT EXISTS ars_internal\.active_billing_renumbering/)
+  assert.match(v3Sql, /CREATE TABLE IF NOT EXISTS ars_internal\.active_billing_restorations/)
+  assert.match(v3Sql, /REVOKE ALL ON TABLE ars_internal\.active_billing_renumbering FROM PUBLIC, anon, authenticated;/)
+  assert.match(v3Sql, /REVOKE ALL ON TABLE ars_internal\.active_billing_restorations FROM PUBLIC, anon, authenticated;/)
+  const triggerDefIdx = v3Sql.indexOf('CREATE OR REPLACE FUNCTION public.trg_protect_billing_documents_immutability()')
+  const backfillIdx = v3Sql.indexOf('BACKFILL EXISTING ISSUED DOCUMENTS')
+  assert.ok(triggerDefIdx > -1 && backfillIdx > triggerDefIdx, 'Updated immutability trigger must be defined BEFORE backfill UPDATE')
+
+  // Original document_number remains strictly immutable
+  assert.match(v3Sql, /IF OLD\.document_number IS DISTINCT FROM NEW\.document_number/)
+
+  // Advisory lock for concurrency-safe create / cancel compaction / restore
+  const lockMatches = v3Sql.match(/pg_catalog\.pg_advisory_xact_lock\(pg_catalog\.hashtext\('ars_billing_active_series'\)\)/g) || []
+  assert.equal(lockMatches.length, 3, 'create, cancel, and restore must all serialize on ars_billing_active_series')
+
+  // Ascending compaction order prevents partial unique index collisions
+  assert.match(v3Sql, /ORDER BY active_document_number ASC\s+FOR UPDATE/)
+  assert.match(v3Sql, /active_document_number = v_shift\.active_document_number - 1/)
+
+  // Superadmin-only restore RPC
+  assert.match(v3Sql, /CREATE OR REPLACE FUNCTION public\.restore_billing_document\(/)
+  assert.match(v3Sql, /v_actor_role <> 'superadmin'/)
+  assert.match(v3Sql, /'BILLING_DOCUMENT_RESTORED'/)
+  assert.match(v3Sql, /REVOKE ALL ON FUNCTION public\.restore_billing_document\(UUID\) FROM PUBLIC, anon;/)
+  assert.match(v3Sql, /GRANT EXECUTE ON FUNCTION public\.restore_billing_document\(UUID\) TO authenticated;/)
+  assert.match(v3Sql, /NOTIFY pgrst, 'reload schema';/)
+
+  // Regression: create_billing_document must not reference unassigned v_enq RECORD in direct-mode INSERT
+  const createFnBody = v3Sql.slice(
+    v3Sql.indexOf('CREATE OR REPLACE FUNCTION public.create_billing_document('),
+    v3Sql.indexOf('CREATE OR REPLACE FUNCTION public.cancel_billing_document(')
+  )
+  const insertBlock = createFnBody.slice(
+    createFnBody.indexOf('INSERT INTO public.billing_documents'),
+    createFnBody.indexOf('RETURNING id, document_number')
+  )
+  assert.doesNotMatch(insertBlock, /v_enq\./, 'INSERT must use scalar v_enq_number instead of v_enq.enquiry_number')
+  assert.match(createFnBody, /v_enq_number := v_enq\.enquiry_number;/)
+})
+
+test('12. Migration 20261212000002 extends audit_logs_action_check with CREATE while preserving existing actions', () => {
+  const fixSql = fs.readFileSync(
+    path.join(repoRoot, 'supabase/migrations/20261212000002_audit_logs_payment_action_fix.sql'),
+    'utf8'
+  )
+
+  for (const action of ['INSERT', 'UPDATE', 'DELETE', 'SOFT_DELETE', 'ROLE_CHANGE', 'STATUS_CHANGE', 'CREATE']) {
+    assert.match(fixSql, new RegExp(`'${action}'`), `audit_logs_action_check must include ${action}`)
+  }
+  assert.match(fixSql, /DROP CONSTRAINT audit_logs_action_check;/)
+  assert.match(fixSql, /ADD CONSTRAINT audit_logs_action_check\s+CHECK \(action IN \(/)
+  assert.match(fixSql, /Refusing to rebuild the constraint/)
+  assert.match(fixSql, /pg_catalog\.pg_get_constraintdef\(c\.oid\)/)
+  assert.match(fixSql, /pg_catalog\.regexp_matches\(v_constraint_def/)
+  assert.match(fixSql, /^BEGIN;/m)
+  assert.match(fixSql, /^COMMIT;/m)
+  assert.ok(
+    fixSql.indexOf('Refusing to rebuild the constraint') < fixSql.indexOf('DROP CONSTRAINT audit_logs_action_check;'),
+    'Unhandled action guard must execute before DROP CONSTRAINT'
+  )
+})

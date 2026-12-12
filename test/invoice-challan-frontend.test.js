@@ -9,8 +9,16 @@ import {
   FIXED_GST_RATE,
   canViewBillingDocuments,
   canCreateBillingDocuments,
+  canEditBillingDocuments,
+  canReceiveBillingPayments,
+  shouldShowInvoiceReceivedButton,
   canCancelBillingDocuments,
+  canRestoreBillingDocuments,
+  getBillingDisplayNumber,
   computeChallanOnePageFit,
+  computeInvoicePaymentSummary,
+  buildBillingPrintPaymentDetails,
+  BILLING_PAYMENT_MODES,
   isBillingDocumentInScope,
   calculateBillingLineAmount,
   calculateBillingTotals,
@@ -22,6 +30,8 @@ import {
   extractEnquirySnapshotForBilling,
   buildBillingItemsFromEnquiry,
   validateBillingDocumentInput,
+  validateBillingEditInput,
+  validateBillingPaymentInput,
   filterBillingDocuments,
   formatBillingINR
 } from '../src/utils/invoiceChallanHelper.js'
@@ -214,11 +224,13 @@ test('6. Route, navigation, A5 print layout, actual ARS stamp, and no-Received-B
 
   // Print layout & actual stamp requirements
   assert.match(printModalSource, /ARS_PRINT_BRANDING\.logoPath/)
+  assert.match(printModalSource, /ars-print-brand-row/)
+  assert.match(printModalSource, /ARS COMPUTERS/)
   assert.match(printModalSource, /assets\/ars_computers_stamp_cleaned\.png/)
   assert.match(printModalSource, /Authorized Stamp &amp; Signature/)
   assert.doesNotMatch(printModalSource, /Official Stamp Placeholder/i)
   assert.match(printModalSource, /E\.&amp; O\.E\./)
-  assert.match(printModalSource, /Boolean\(documentRecord\.gst_enabled\)/)
+  assert.match(printModalSource, /Boolean\(displayDoc\.gst_enabled\)/)
   assert.doesNotMatch(printModalSource, /Received By/i)
 
   // Print isolation, A5 print CSS rules (148mm x 210mm Portrait, 8mm margin, 34mm stamp, exact colors)
@@ -226,8 +238,11 @@ test('6. Route, navigation, A5 print layout, actual ARS stamp, and no-Received-B
   assert.match(printModalSource, /ars-billing-print-active/)
   assert.match(printModalSource, /ars-a5-print-sheet--challan/)
   assert.match(appCssSource, /body\.ars-billing-print-active #root/)
-  assert.match(appCssSource, /size:\s*A5 portrait;/)
-  assert.match(appCssSource, /margin:\s*8mm;/)
+  assert.match(appCssSource, /size:\s*A4 portrait;/)
+  assert.match(appCssSource, /margin:\s*10mm;/)
+  assert.match(appCssSource, /@top-left\s*\{\s*content:\s*none;\s*\}/)
+  assert.match(appCssSource, /@bottom-right\s*\{\s*content:\s*none;\s*\}/)
+  assert.match(appCssSource, /zoom:\s*var\(--ars-challan-scale,\s*1\)\s*!important;/)
   assert.match(appCssSource, /\.ars-a5-print-sheet--challan/)
   assert.match(appCssSource, /width:\s*34mm !important;/)
   assert.match(appCssSource, /height:\s*34mm !important;/)
@@ -239,10 +254,11 @@ test('6. Route, navigation, A5 print layout, actual ARS stamp, and no-Received-B
   assert.match(appCssSource, /border-color:\s*#333333 !important;/)
   assert.match(appCssSource, /@media print/)
 
-  // Create modal GST default OFF & no custom GST % input
+  // Create modal GST default OFF & no custom GST % input; Cancel lives inside View modal only
   assert.match(createModalSource, /useState\(false\)/)
   assert.match(createModalSource, /Include 18% GST/)
-  assert.match(registerPageSource, /canCancelBillingDocuments/)
+  assert.match(printModalSource, /canCancelBillingDocuments/)
+  assert.doesNotMatch(registerPageSource, /canCancelBillingDocuments/)
 })
 
 test('7. Device details and problem description auto-fetch from service_details, message fallback, missing fields, and print snapshot roundtrip', () => {
@@ -317,7 +333,7 @@ test('7. Device details and problem description auto-fetch from service_details,
   assert.match(printModalSource, /getMeaningfulProblemDescription/)
   assert.doesNotMatch(printModalSource, /Not Provided/)
   assert.match(printModalSource, /Original Enquiry/)
-  assert.match(printModalSource, /Additional Work/)
+  assert.doesNotMatch(printModalSource, /Additional Work/)
 })
 
 test('8. Missing, partial, complete, and legacy saved enquiry device details hide empty/placeholder fields cleanly', () => {
@@ -420,13 +436,13 @@ test('8. Missing, partial, complete, and legacy saved enquiry device details hid
 })
 
 test('9. Challan 1-page A5 fitting handles 1, 5, 10, 20, and 30 items without overflowing 194mm printable height', () => {
-  // Simulate realistic measured heights at 132mm A5 width for 1, 5, 10, 20, 30 items
+  // Simulate realistic measured heights at 190mm A4 width for 1, 5, 10, 20, 30 items
   const scenarios = [
     { itemCount: 1, contentHeightPx: 460, expectScaling: false, expectCompact: false },
     { itemCount: 5, contentHeightPx: 590, expectScaling: false, expectCompact: false },
-    { itemCount: 10, contentHeightPx: 690, expectScaling: false, expectCompact: true },
-    { itemCount: 20, contentHeightPx: 920, expectScaling: true, expectCompact: true },
-    { itemCount: 30, contentHeightPx: 1180, expectScaling: true, expectCompact: true }
+    { itemCount: 10, contentHeightPx: 690, expectScaling: false, expectCompact: false },
+    { itemCount: 20, contentHeightPx: 1150, expectScaling: true, expectCompact: true },
+    { itemCount: 30, contentHeightPx: 1450, expectScaling: true, expectCompact: true }
   ]
 
   for (const s of scenarios) {
@@ -447,8 +463,587 @@ test('9. Challan 1-page A5 fitting handles 1, 5, 10, 20, and 30 items without ov
   assert.match(printModalSource, /beforeprint/)
   assert.match(printModalSource, /afterprint/)
   assert.match(printModalSource, /ars-challan-fit-frame/)
-  assert.match(printModalSource, /ars-invoice-fit-frame/)
   assert.match(appCssSource, /ars-challan-print-fitted/)
   assert.match(appCssSource, /--ars-challan-frame-height/)
   assert.match(appCssSource, /--ars-challan-scale/)
+})
+
+test('10. Edit issued documents, version history, and Invoice Receive Payment (partial/full/overpayment/roles) work cleanly', () => {
+  for (const r of ['superadmin', 'admin', 'account', 'hr']) {
+    assert.equal(canEditBillingDocuments({ role: r }), true, `${r} can edit`)
+    assert.equal(canReceiveBillingPayments({ role: r }), true, `${r} can receive payment`)
+  }
+  for (const r of ['engineer', 'technical', 'inventory_staff']) {
+    assert.equal(canEditBillingDocuments({ role: r }), false, `${r} cannot edit`)
+    assert.equal(canReceiveBillingPayments({ role: r }), false, `${r} cannot receive payment`)
+  }
+
+  // Edit validation requires reason >= 5 chars
+  const badEdit = validateBillingEditInput({
+    document_type: 'invoice',
+    source_type: 'direct',
+    customer_name: 'Test Customer',
+    items: [{ description: 'SSD', quantity: 1, rate: 2500 }],
+    gst_enabled: false,
+    edit_reason: 'fix'
+  })
+  assert.equal(badEdit.valid, false)
+  assert.ok(badEdit.errors.edit_reason)
+
+  const goodEdit = validateBillingEditInput({
+    document_type: 'challan',
+    source_type: 'direct',
+    customer_name: 'Test Customer',
+    items: [{ description: 'SSD', quantity: 1, rate: 2500 }],
+    gst_enabled: false,
+    edit_reason: 'Corrected SSD quantity and unit rate'
+  })
+  assert.equal(goodEdit.valid, true)
+
+  // Payment summary: Unpaid -> Partially Paid -> Paid
+  assert.deepEqual(computeInvoicePaymentSummary(1180, []), {
+    total_received: 0,
+    remaining_balance: 1180,
+    payment_status: 'Unpaid'
+  })
+  assert.deepEqual(
+    computeInvoicePaymentSummary(1180, [{ amount: 500 }]),
+    {
+      total_received: 500,
+      remaining_balance: 680,
+      payment_status: 'Partially Paid'
+    }
+  )
+  assert.deepEqual(
+    computeInvoicePaymentSummary(1180, [{ amount: 500 }, { amount: 680 }]),
+    {
+      total_received: 1180,
+      remaining_balance: 0,
+      payment_status: 'Paid'
+    }
+  )
+
+  // Payment validation & overpayment guard
+  assert.deepEqual([...BILLING_PAYMENT_MODES], ['Cash', 'UPI', 'Bank Transfer', 'Card', 'Other'])
+  const overPay = validateBillingPaymentInput({
+    amount: 700,
+    remainingBalance: 680,
+    paymentDate: '2026-12-11',
+    paymentMode: 'UPI'
+  })
+  assert.equal(overPay.valid, false)
+  assert.match(overPay.errors.amount, /Overpayment prevented/)
+
+  const validPay = validateBillingPaymentInput({
+    amount: 680,
+    remainingBalance: 680,
+    paymentDate: '2026-12-11',
+    paymentMode: 'Bank Transfer',
+    referenceNumber: 'UTR123456',
+    notes: 'Final settlement'
+  })
+  assert.equal(validPay.valid, true)
+
+  // Verify modal & page integration (Register has View, Print, Received only; Edit & Cancel inside View)
+  assert.match(printModalSource, /EditInvoiceChallanModal/)
+  assert.match(printModalSource, /ReceiveInvoicePaymentModal/)
+  assert.match(printModalSource, /Document Version History/)
+  assert.match(printModalSource, /Payment History \(Append-Only\)/)
+  assert.doesNotMatch(registerPageSource, /EditInvoiceChallanModal/)
+  assert.doesNotMatch(registerPageSource, /✏️ Edit|🚫 Cancel/)
+  assert.match(registerPageSource, /👁️ View/)
+  assert.match(registerPageSource, /🖨️ Print/)
+  assert.match(registerPageSource, /💰 Received/)
+  assert.match(registerPageSource, /ReceiveInvoicePaymentModal/)
+
+  const enquirySectionSource = fs.readFileSync(
+    path.join(repoRoot, 'src/components/admin/EnquiryBillingDocumentsSection.jsx'),
+    'utf8'
+  )
+  assert.doesNotMatch(enquirySectionSource, /EditInvoiceChallanModal|canCancelBillingDocuments/)
+  assert.doesNotMatch(enquirySectionSource, /✏️ Edit|🚫 Cancel/)
+  assert.match(enquirySectionSource, /👁️ View/)
+  assert.match(enquirySectionSource, /🖨️ Print/)
+  assert.match(enquirySectionSource, /💰 Received/)
+  assert.match(enquirySectionSource, /ReceiveInvoicePaymentModal/)
+})
+
+test('11. shouldShowInvoiceReceivedButton and actual rendered AdminInvoiceChallanPage show Received on active Invoices and Challans', async () => {
+  // Unit checks for missing remaining_balance, zero-total unpaid, partial, paid, challan, cancelled
+  const invMissingSummary = { id: 'i1', document_number: 7251, document_type: 'invoice', status: 'issued', grand_total: 1500 }
+  const invZeroTotal = { id: 'i2', document_number: 7252, document_type: 'invoice', status: 'issued', grand_total: 0 }
+  const invPartial = { id: 'i3', document_number: 7253, document_type: 'invoice', status: 'issued', grand_total: 1500, total_received: 500 }
+  const invPaid = { id: 'i4', document_number: 7254, document_type: 'invoice', status: 'issued', grand_total: 1500, total_received: 1500 }
+  const challanDoc = { id: 'c1', document_number: 7255, document_type: 'challan', status: 'issued', grand_total: 1500 }
+  const challanPartial = { id: 'c2', document_number: 7257, document_type: 'challan', status: 'issued', grand_total: 1500, total_received: 400 }
+  const challanPaid = { id: 'c3', document_number: 7258, document_type: 'challan', status: 'issued', grand_total: 1500, total_received: 1500 }
+  const cancelledInv = { id: 'i5', document_number: 7256, document_type: 'invoice', status: 'cancelled', grand_total: 1500 }
+  const cancelledChallan = { id: 'c4', document_number: 7259, document_type: 'challan', status: 'cancelled', grand_total: 1500 }
+
+  for (const r of ['superadmin', 'admin', 'account', 'hr']) {
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, invMissingSummary), true)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, invZeroTotal), true)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, invPartial), true)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, invPaid), false)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, challanDoc), true)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, challanPartial), true)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, challanPaid), false)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, cancelledInv), false)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, cancelledChallan), false)
+  }
+  for (const r of ['engineer', 'technical', 'inventory_staff']) {
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, invMissingSummary), false)
+    assert.equal(shouldShowInvoiceReceivedButton({ role: r }, challanDoc), false)
+  }
+
+  // Real React SSR render of AdminInvoiceChallanPage & ReceiveInvoicePaymentModal via Vite
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { MemoryRouter } = await import('react-router-dom')
+  const { createServer } = await import('vite')
+
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  try {
+    const [
+      { default: AdminInvoiceChallanPage },
+      { default: ReceiveInvoicePaymentModal },
+      { AdminAuthContext },
+      { AdminDataContext }
+    ] = await Promise.all([
+      vite.ssrLoadModule('/src/pages/admin/AdminInvoiceChallanPage.jsx'),
+      vite.ssrLoadModule('/src/components/admin/ReceiveInvoicePaymentModal.jsx'),
+      vite.ssrLoadModule('/src/context/adminAuthContext.js'),
+      vite.ssrLoadModule('/src/context/adminDataContext.js')
+    ])
+
+    const renderRegister = (role, docs) =>
+      renderToStaticMarkup(
+        React.createElement(
+          MemoryRouter,
+          { initialEntries: ['/admin/invoice-challan'] },
+          React.createElement(
+            AdminAuthContext.Provider,
+            { value: { adminUser: { id: 'u1', role, fullName: 'Test Staff' }, logout: () => {} } },
+            React.createElement(
+              AdminDataContext.Provider,
+              {
+                value: {
+                  enquiries: [],
+                  orders: [],
+                  fetchBillingDocuments: async () => docs,
+                  fetchBillingDocumentById: async (id) => docs.find((d) => d.id === id) || docs[0],
+                  recordBillingDocumentPrint: async () => ({})
+                }
+              },
+              React.createElement(AdminInvoiceChallanPage, { initialDocuments: docs })
+            )
+          )
+        )
+      )
+
+    // Authorized role renders Received for active Invoice AND active Challan,
+    // but NOT for Paid or Cancelled documents
+    const htmlSuper = renderRegister('superadmin', [
+      invMissingSummary,
+      invPaid,
+      challanDoc,
+      challanPaid,
+      cancelledInv,
+      cancelledChallan
+    ])
+    const receivedMatches = htmlSuper.match(/billing-register-received-btn/g) || []
+    assert.equal(receivedMatches.length, 2, 'Active unpaid Invoice and active unpaid Challan both show Received button')
+
+    // Exact button order in the SAME Actions cell: [View] [Print] [Received] for both Invoice & Challan
+    for (const docNo of ['#7251', '#7255']) {
+      const rowMatch = htmlSuper.match(new RegExp(`<tr[^>]*>.*?${docNo}.*?</tr>`, 's'))
+      assert.ok(rowMatch, `Row ${docNo} must render`)
+      const rowHtml = rowMatch[0]
+      const viewIdx = rowHtml.indexOf('👁️ View')
+      const printIdx = rowHtml.indexOf('🖨️ Print')
+      const receivedIdx = rowHtml.indexOf('💰 Received')
+      assert.ok(viewIdx > -1 && printIdx > viewIdx && receivedIdx > printIdx, `${docNo} Actions cell must render View, Print, then Received in exact order`)
+    }
+
+    // Authorized roles (admin, account, hr) also render Received for Challan & Invoice
+    for (const authRole of ['admin', 'account', 'hr']) {
+      const htmlRole = renderRegister(authRole, [invMissingSummary, challanDoc])
+      assert.equal((htmlRole.match(/billing-register-received-btn/g) || []).length, 2, `${authRole} must see Received button for both Invoice and Challan`)
+    }
+    assert.match(htmlSuper, /💰 Received/)
+    assert.match(htmlSuper, /👁️ View/)
+    assert.match(htmlSuper, /🖨️ Print/)
+    assert.doesNotMatch(htmlSuper, /✏️ Edit|🚫 Cancel/)
+    assert.match(htmlSuper, /Paid/)
+
+    // Restricted roles never see Received button in rendered HTML
+    const htmlEng = renderRegister('engineer', [invMissingSummary, challanDoc])
+    assert.doesNotMatch(htmlEng, /billing-register-received-btn/)
+
+    // ReceiveInvoicePaymentModal renders for Challan with Challan title
+    const modalHtml = renderToStaticMarkup(
+      React.createElement(
+        AdminAuthContext.Provider,
+        { value: { adminUser: { id: 'u1', role: 'superadmin', fullName: 'Test Staff' } } },
+        React.createElement(
+          AdminDataContext.Provider,
+          { value: { recordBillingInvoicePayment: async () => ({}) } },
+          React.createElement(ReceiveInvoicePaymentModal, {
+            documentRecord: challanDoc,
+            isOpen: true,
+            onClose: () => {},
+            onRecorded: () => {}
+          })
+        )
+      )
+    )
+    assert.match(modalHtml, /Receive Payment — Challan #7255/)
+
+    // Empty / loading state renders cleanly without crashing
+    const htmlEmpty = renderRegister('admin', [])
+    assert.match(htmlEmpty, /No active documents found/)
+  } finally {
+    await vite.close()
+  }
+})
+
+test('12. Print payment integration renders persisted payment details, cumulative history, unpaid state, and RPC failure protection', async () => {
+  const unpaidChallan = {
+    id: 'c-print-1',
+    document_number: 7260,
+    document_type: 'challan',
+    source_type: 'direct',
+    customer_name: 'Vikram Singh',
+    customer_phone: '9876500001',
+    items_subtotal: 1500,
+    gst_enabled: false,
+    gst_rate: 0,
+    gst_amount: 0,
+    grand_total: 1500,
+    status: 'issued',
+    created_by_name: 'Admin',
+    created_at: '2026-12-11T06:00:00Z',
+    items: [{ id: 'it-1', description: 'Printer Drum Unit', quantity: 1, rate: 1500, amount: 1500 }],
+    payments: [],
+    versions: []
+  }
+
+  const partialChallan = {
+    ...unpaidChallan,
+    total_received: 500,
+    payments: [
+      {
+        id: 'p-1',
+        payment_sequence: 1,
+        amount: 500,
+        payment_date: '2026-12-11',
+        payment_mode: 'UPI',
+        reference_number: 'UTR-111',
+        recorded_by_name: 'Admin',
+        recorded_at: '2026-12-11T06:30:00Z'
+      }
+    ]
+  }
+
+  const paidInvoiceCumulative = {
+    ...unpaidChallan,
+    id: 'i-print-2',
+    document_number: 7261,
+    document_type: 'invoice',
+    total_received: 1500,
+    payments: [
+      ...partialChallan.payments,
+      {
+        id: 'p-2',
+        payment_sequence: 2,
+        amount: 1000,
+        payment_date: '2026-12-12',
+        payment_mode: 'Bank Transfer',
+        reference_number: 'NEFT-999',
+        recorded_by_name: 'Account',
+        recorded_at: '2026-12-12T07:00:00Z'
+      }
+    ]
+  }
+
+  // Pure helper assertions
+  const unpaidDetails = buildBillingPrintPaymentDetails(unpaidChallan)
+  assert.equal(unpaidDetails.payment_status, 'Unpaid')
+  assert.equal(unpaidDetails.has_payments, false)
+  assert.equal(unpaidDetails.previous_received, 0)
+  assert.equal(unpaidDetails.remaining_balance, 1500)
+
+  const partialDetails = buildBillingPrintPaymentDetails(partialChallan)
+  assert.equal(partialDetails.payment_status, 'Partially Paid')
+  assert.equal(partialDetails.previous_received, 0)
+  assert.equal(partialDetails.latest_payment_amount, 500)
+  assert.equal(partialDetails.total_received, 500)
+  assert.equal(partialDetails.remaining_balance, 1000)
+
+  const paidDetails = buildBillingPrintPaymentDetails(paidInvoiceCumulative)
+  assert.equal(paidDetails.payment_status, 'Paid')
+  assert.equal(paidDetails.previous_received, 500)
+  assert.equal(paidDetails.latest_payment_amount, 1000)
+  assert.equal(paidDetails.total_received, 1500)
+  assert.equal(paidDetails.remaining_balance, 0)
+  assert.equal(paidDetails.payments.length, 2)
+
+  // Real React SSR render of InvoiceChallanPrintModal
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { createServer } = await import('vite')
+
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  try {
+    const [{ default: InvoiceChallanPrintModal }, { AdminAuthContext }, { AdminDataContext }] =
+      await Promise.all([
+        vite.ssrLoadModule('/src/components/admin/InvoiceChallanPrintModal.jsx'),
+        vite.ssrLoadModule('/src/context/adminAuthContext.js'),
+        vite.ssrLoadModule('/src/context/adminDataContext.js')
+      ])
+
+    const renderPrint = (doc) =>
+      renderToStaticMarkup(
+        React.createElement(
+          AdminAuthContext.Provider,
+          { value: { adminUser: { id: 'u1', role: 'superadmin', fullName: 'Test Admin' } } },
+          React.createElement(
+            AdminDataContext.Provider,
+            {
+              value: {
+                recordBillingDocumentPrint: async () => ({}),
+                cancelBillingDocument: async () => ({}),
+                editBillingDocument: async () => ({}),
+                recordBillingInvoicePayment: async () => ({})
+              }
+            },
+            React.createElement(InvoiceChallanPrintModal, {
+              documentRecord: doc,
+              isOpen: true,
+              onClose: () => {}
+            })
+          )
+        )
+      )
+
+    // Unpaid Challan print: Status: Unpaid, no invented payment details
+    const htmlUnpaid = renderPrint(unpaidChallan)
+    assert.match(htmlUnpaid, /data-testid="print-payment-summary-section"/)
+    assert.match(htmlUnpaid, /Status: Unpaid/)
+    assert.doesNotMatch(htmlUnpaid, /Latest Payment:/)
+    assert.doesNotMatch(htmlUnpaid, /Date-Wise Payment History/)
+    assert.match(htmlUnpaid, /ars-a5-print-sheet/)
+    assert.match(htmlUnpaid, /ars-print-stamp-img/)
+
+    // Partial Challan print: shows latest payment mode/date/ref, total received, balance
+    const htmlPartial = renderPrint(partialChallan)
+    assert.match(htmlPartial, /Status: Partially Paid/)
+    assert.match(htmlPartial, /Latest Payment:/)
+    assert.match(htmlPartial, /UPI/)
+    assert.match(htmlPartial, /UTR-111/)
+    assert.doesNotMatch(htmlPartial, /Date-Wise Payment History/)
+
+    // Cumulative 2-payment Invoice print: shows Paid, 0 balance, previous received, latest payment, and date-wise history
+    const htmlPaid = renderPrint(paidInvoiceCumulative)
+    assert.match(htmlPaid, /Status: Paid/)
+    assert.match(htmlPaid, /Previous Received:/)
+    assert.match(htmlPaid, /Bank Transfer/)
+    assert.match(htmlPaid, /NEFT-999/)
+    assert.match(htmlPaid, /Date-Wise Payment History \(2\)/)
+    assert.match(htmlPaid, /UTR-111/)
+  } finally {
+    await vite.close()
+  }
+
+  // Verify ReceiveInvoicePaymentModal rejects unconfirmed RPC responses and never calls onRecorded in catch
+  const payModalSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/admin/ReceiveInvoicePaymentModal.jsx'),
+    'utf8'
+  )
+  assert.match(payModalSrc, /if \(!updated \|\| !updated\.id\)/)
+  assert.match(payModalSrc, /Payment was saved, but refreshing the view failed/)
+  assert.match(payModalSrc, /\}, \[isOpen, documentRecord\?\.id\]\)/)
+})
+
+test('13. Bin tab, active-series dual identifiers, cancelled watermark, and Superadmin-only restore render cleanly', async () => {
+  assert.equal(canRestoreBillingDocuments({ role: 'superadmin' }), true)
+  for (const r of ['admin', 'account', 'hr', 'engineer', 'technical', 'inventory_staff']) {
+    assert.equal(canRestoreBillingDocuments({ role: r }), false)
+  }
+
+  const shiftedInvoice = {
+    id: 'inv-shift-1',
+    document_number: 7253,
+    active_document_number: 7252,
+    document_type: 'invoice',
+    source_type: 'direct',
+    customer_name: 'Karan Mehta',
+    customer_phone: '9876500099',
+    items_subtotal: 1000,
+    gst_enabled: true,
+    gst_rate: 18,
+    gst_amount: 180,
+    grand_total: 1180,
+    status: 'issued',
+    created_by_name: 'Superadmin',
+    created_at: '2026-12-11T08:00:00Z',
+    items: [{ id: 'it-s1', description: 'Motherboard Repair', quantity: 1, rate: 1000, amount: 1000 }],
+    payments: [],
+    versions: []
+  }
+
+  const cancelledChallan = {
+    id: 'ch-bin-1',
+    document_number: 7252,
+    active_document_number: null,
+    document_type: 'challan',
+    source_type: 'direct',
+    customer_name: 'Riya Gupta',
+    customer_phone: '9876500088',
+    items_subtotal: 400,
+    gst_enabled: false,
+    gst_rate: 0,
+    gst_amount: 0,
+    grand_total: 400,
+    status: 'cancelled',
+    cancelled_by_name: 'Test Superadmin',
+    cancelled_at: '2026-12-11T09:00:00Z',
+    cancellation_reason: 'Duplicate challan entry',
+    created_by_name: 'Superadmin',
+    created_at: '2026-12-11T07:00:00Z',
+    items: [{ id: 'it-b1', description: 'Power Cable', quantity: 1, rate: 400, amount: 400 }],
+    payments: [],
+    versions: []
+  }
+
+  assert.equal(getBillingDisplayNumber(shiftedInvoice), 7252)
+  assert.equal(getBillingDisplayNumber(cancelledChallan), 7252)
+  assert.equal(filterBillingDocuments([shiftedInvoice], { searchQuery: '7253' }).length, 1)
+  assert.equal(filterBillingDocuments([shiftedInvoice], { searchQuery: '7252' }).length, 1)
+  assert.equal(filterBillingDocuments([cancelledChallan], { searchQuery: '7252' }).length, 1)
+
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { MemoryRouter } = await import('react-router-dom')
+  const { createServer } = await import('vite')
+
+  const vite = await createServer({ server: { middlewareMode: true }, appType: 'custom', logLevel: 'silent' })
+  try {
+    const [
+      { default: AdminInvoiceChallanPage },
+      { default: InvoiceChallanPrintModal },
+      { AdminAuthContext },
+      { AdminDataContext }
+    ] = await Promise.all([
+      vite.ssrLoadModule('/src/pages/admin/AdminInvoiceChallanPage.jsx'),
+      vite.ssrLoadModule('/src/components/admin/InvoiceChallanPrintModal.jsx'),
+      vite.ssrLoadModule('/src/context/adminAuthContext.js'),
+      vite.ssrLoadModule('/src/context/adminDataContext.js')
+    ])
+
+    // Active Register excludes cancelled doc and shows active #7252 + Orig. #7253
+    const regHtml = renderToStaticMarkup(
+      React.createElement(
+        MemoryRouter,
+        { initialEntries: ['/admin/invoice-challan'] },
+        React.createElement(
+          AdminAuthContext.Provider,
+          { value: { adminUser: { id: 'u1', role: 'superadmin', fullName: 'Test Superadmin' }, logout: () => {} } },
+          React.createElement(
+            AdminDataContext.Provider,
+            {
+              value: {
+                enquiries: [],
+                orders: [],
+                fetchBillingDocuments: async () => [shiftedInvoice, cancelledChallan],
+                fetchBillingDocumentById: async (id) => (id === shiftedInvoice.id ? shiftedInvoice : cancelledChallan),
+                recordBillingDocumentPrint: async () => ({}),
+                restoreBillingDocument: async () => ({})
+              }
+            },
+            React.createElement(AdminInvoiceChallanPage, { initialDocuments: [shiftedInvoice, cancelledChallan] })
+          )
+        )
+      )
+    )
+    assert.match(regHtml, /Active Register \(1\)/)
+    assert.match(regHtml, /Bin \/ Cancelled \(1\)/)
+    assert.match(regHtml, /#7252/)
+    assert.match(regHtml, /Orig\. #7253/)
+    assert.doesNotMatch(regHtml, /Riya Gupta/)
+
+    // Shifted Invoice print shows active No. 7252 AND Orig. Issued No. #7253
+    const renderPrint = (doc, role = 'superadmin') =>
+      renderToStaticMarkup(
+        React.createElement(
+          AdminAuthContext.Provider,
+          { value: { adminUser: { id: 'u1', role, fullName: 'Test Staff' } } },
+          React.createElement(
+            AdminDataContext.Provider,
+            {
+              value: {
+                recordBillingDocumentPrint: async () => ({}),
+                cancelBillingDocument: async () => ({}),
+                restoreBillingDocument: async () => ({}),
+                editBillingDocument: async () => ({}),
+                recordBillingInvoicePayment: async () => ({})
+              }
+            },
+            React.createElement(InvoiceChallanPrintModal, { documentRecord: doc, isOpen: true, onClose: () => {} })
+          )
+        )
+      )
+
+    const shiftedPrintHtml = renderPrint(shiftedInvoice)
+    assert.match(shiftedPrintHtml, /<strong>Tax Invoice No\.:<\/strong> #7253/)
+    assert.match(shiftedPrintHtml, /<strong>Active Series No\.:<\/strong> #7252/)
+    assert.doesNotMatch(shiftedPrintHtml, /print-cancelled-watermark/)
+
+    // Cancelled document print shows CANCELLED watermark, Bin notice, Superadmin restore button, and blocks edit/payment
+    const cancelledSuperHtml = renderPrint(cancelledChallan, 'superadmin')
+    assert.match(cancelledSuperHtml, /data-testid="print-cancelled-watermark"/)
+    assert.match(cancelledSuperHtml, /CANCELLED DOCUMENT \(IN BIN\)/)
+    assert.match(cancelledSuperHtml, /Duplicate challan entry/)
+    assert.match(cancelledSuperHtml, /billing-restore-btn/)
+    assert.doesNotMatch(cancelledSuperHtml, /billing-open-edit-btn/)
+    assert.doesNotMatch(cancelledSuperHtml, /➕ Receive Payment/)
+
+    // Non-superadmin does NOT see Restore button
+    const cancelledAdminHtml = renderPrint(cancelledChallan, 'admin')
+    assert.doesNotMatch(cancelledAdminHtml, /billing-restore-btn/)
+
+    // Additional-work items must NOT append "Additional Work" to customer-facing descriptions in Invoice or Challan print
+    for (const docType of ['invoice', 'challan']) {
+      const additionalWorkDoc = {
+        id: `doc-add-${docType}`,
+        document_type: docType,
+        document_number: 7260,
+        active_document_number: 7260,
+        status: 'issued',
+        source_type: 'enquiry',
+        enquiry_number: 'ARS-ENQ-01960',
+        customer_name: 'Test Customer',
+        customer_mobile: '9876543210',
+        subtotal: 1650,
+        gst_enabled: false,
+        gst_rate: 18,
+        gst_amount: 0,
+        grand_total: 1650,
+        items: [
+          { line_number: 1, item_source: 'additional', description: 'Cartridge Refill', quantity: 1, rate: 450, amount: 450 },
+          { line_number: 2, item_source: 'additional', description: 'Printer Drum', quantity: 1, rate: 900, amount: 900 },
+          { line_number: 3, item_source: 'additional', description: '1.5 mtr. Printer Cable', quantity: 1, rate: 300, amount: 300 }
+        ],
+        payments: [],
+        versions: []
+      }
+      const addWorkHtml = renderPrint(additionalWorkDoc)
+      assert.match(addWorkHtml, /Cartridge Refill/)
+      assert.match(addWorkHtml, /Printer Drum/)
+      assert.match(addWorkHtml, /1\.5 mtr\. Printer Cable/)
+      assert.doesNotMatch(addWorkHtml, /Additional Work/)
+    }
+  } finally {
+    await vite.close()
+  }
 })

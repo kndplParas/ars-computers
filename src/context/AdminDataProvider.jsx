@@ -27,11 +27,17 @@ import {
 import {
   canViewBillingDocuments,
   canCreateBillingDocuments,
+  canEditBillingDocuments,
+  canReceiveBillingPayments,
   canCancelBillingDocuments,
+  canRestoreBillingDocuments,
   isBillingDocumentInScope,
   calculateBillingLineAmount,
   calculateBillingTotals,
+  computeInvoicePaymentSummary,
   validateBillingDocumentInput,
+  validateBillingEditInput,
+  validateBillingPaymentInput,
   generateBillingClientToken,
   buildBillingPostgrestError
 } from '../utils/invoiceChallanHelper'
@@ -2234,6 +2240,10 @@ export function AdminDataProvider({ children }) {
       if (existingTokenDoc) return existingTokenDoc
 
       const nextNum = existing.reduce((max, d) => Math.max(max, Number(d.document_number) || 7250), 7250) + 1
+      const nextActiveNum =
+        existing
+          .filter((d) => d.status === 'issued')
+          .reduce((max, d) => Math.max(max, Number(d.active_document_number ?? d.document_number) || 7250), 7250) + 1
       const computedItems = validation.normalizedItems.map((it, idx) => ({
         id: `demo-bi-${Date.now()}-${idx}`,
         line_order: idx + 1,
@@ -2246,6 +2256,7 @@ export function AdminDataProvider({ children }) {
       const createdDoc = {
         id: `demo-doc-${Date.now()}`,
         document_number: nextNum,
+        active_document_number: nextActiveNum,
         document_type: input.document_type,
         source_type: input.source_type,
         enquiry_id: input.source_type === 'enquiry' ? input.enquiry_id : null,
@@ -2298,16 +2309,70 @@ export function AdminDataProvider({ children }) {
 
       const raw = localStorage.getItem('ars_demo_billing_docs_v1')
       const existing = raw ? JSON.parse(raw) : []
+      const targetDoc = existing.find((d) => d.id === documentId)
+      const releasedActive = Number(targetDoc?.active_document_number ?? targetDoc?.document_number) || null
+      const updated = existing.map((d) => {
+        if (d.id === documentId) {
+          return {
+            ...d,
+            status: 'cancelled',
+            active_document_number: null,
+            cancelled_by: adminUser?.id || 'demo-superadmin',
+            cancelled_by_name: adminUser?.fullName || 'Superadmin',
+            cancelled_by_role: 'superadmin',
+            cancelled_at: new Date().toISOString(),
+            cancellation_reason: cleanReason
+          }
+        }
+        const curActive = Number(d.active_document_number ?? d.document_number)
+        if (d.status === 'issued' && releasedActive && curActive > releasedActive) {
+          return { ...d, active_document_number: curActive - 1 }
+        }
+        return d
+      })
+      localStorage.setItem('ars_demo_billing_docs_v1', JSON.stringify(updated))
+      return updated.find((d) => d.id === documentId)
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const restoreBillingDocument = useCallback(
+    async (documentId) => {
+      if (!canRestoreBillingDocuments(adminUser)) {
+        throw new Error('Access denied: Restoring cancelled Invoice / Challan documents is restricted to Superadmin only.')
+      }
+
+      if (isLiveDatabase && supabase) {
+        const { data, error } = await supabase.rpc('restore_billing_document', {
+          p_document_id: documentId
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'restore')
+        }
+        return data
+      }
+
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const existing = raw ? JSON.parse(raw) : []
+      const targetDoc = existing.find((d) => d.id === documentId)
+      if (!targetDoc) throw new Error('Billing document not found.')
+      if (targetDoc.status !== 'cancelled') throw new Error('Document is already active.')
+
+      const nextActiveNum =
+        existing
+          .filter((d) => d.status === 'issued')
+          .reduce((max, d) => Math.max(max, Number(d.active_document_number ?? d.document_number) || 7250), 7250) + 1
+
       const updated = existing.map((d) =>
         d.id === documentId
           ? {
               ...d,
-              status: 'cancelled',
-              cancelled_by: adminUser?.id || 'demo-superadmin',
-              cancelled_by_name: adminUser?.fullName || 'Superadmin',
-              cancelled_by_role: 'superadmin',
-              cancelled_at: new Date().toISOString(),
-              cancellation_reason: cleanReason
+              status: 'issued',
+              active_document_number: nextActiveNum,
+              restored_by: adminUser?.id || 'demo-superadmin',
+              restored_by_name: adminUser?.fullName || 'Superadmin',
+              restored_by_role: 'superadmin',
+              restored_at: new Date().toISOString()
             }
           : d
       )
@@ -2331,6 +2396,257 @@ export function AdminDataProvider({ children }) {
         return data
       }
       return { success: true, document_id: documentId, printed_at: new Date().toISOString() }
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const editBillingDocument = useCallback(
+    async (input) => {
+      if (!canEditBillingDocuments(adminUser)) {
+        throw new Error(
+          'Access denied: Editing Invoice / Challan documents is restricted to Superadmin, Admin, Account, and HR roles.'
+        )
+      }
+
+      const check = validateBillingEditInput(input)
+      if (!check.valid) {
+        const firstErr = Object.values(check.errors)[0] || 'Please fix the form errors.'
+        throw new Error(firstErr)
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('edit_billing_document', {
+          p_document_id: input.documentId,
+          p_customer_name: String(input.customer_name || '').trim(),
+          p_customer_phone: String(input.customer_phone || '').trim() || null,
+          p_customer_email: String(input.customer_email || '').trim() || null,
+          p_customer_company: String(input.customer_company || '').trim() || null,
+          p_customer_address: String(input.customer_address || '').trim() || null,
+          p_original_work_summary: String(input.original_work_summary || '').trim() || null,
+          p_remarks: String(input.remarks || '').trim() || null,
+          p_gst_enabled: Boolean(input.gst_enabled),
+          p_items: check.normalizedItems,
+          p_edit_reason: check.cleanReason
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'edit')
+        }
+        return data
+      }
+
+      // Demo fallback with version history
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const existing = raw ? JSON.parse(raw) : []
+      const target = existing.find((d) => d.id === input.documentId)
+      if (!target) throw new Error('Billing document not found.')
+      if (target.status === 'cancelled') {
+        throw new Error(`Cancelled document #${target.document_number} cannot be edited.`)
+      }
+
+      const computedItems = check.normalizedItems.map((it, idx) => ({
+        id: `demo-bi-${Date.now()}-${idx}`,
+        line_order: idx + 1,
+        ...it,
+        amount: calculateBillingLineAmount(it.quantity, it.rate)
+      }))
+      const totals = calculateBillingTotals(computedItems, Boolean(input.gst_enabled))
+      const currentPayments = Array.isArray(target.payments) ? target.payments : []
+      const paySummary = computeInvoicePaymentSummary(totals.grand_total, currentPayments)
+      if (totals.grand_total < paySummary.total_received) {
+        const typeLabel = target.document_type === 'challan' ? 'Challan' : 'Invoice'
+        throw new Error(
+          `New ${typeLabel} total cannot be less than already received payments (₹${paySummary.total_received}).`
+        )
+      }
+
+      const nowIso = new Date().toISOString()
+      const prevVersions = Array.isArray(target.versions) ? target.versions : []
+      const baseVersions =
+        prevVersions.length > 0
+          ? prevVersions
+          : [
+              {
+                id: `demo-ver-${target.id}-1`,
+                version_number: 1,
+                document_number: target.document_number,
+                document_type: target.document_type,
+                source_type: target.source_type,
+                customer_name: target.customer_name,
+                customer_phone: target.customer_phone,
+                customer_email: target.customer_email,
+                customer_company: target.customer_company,
+                customer_address: target.customer_address,
+                original_work_summary: target.original_work_summary,
+                remarks: target.remarks,
+                items_subtotal: target.items_subtotal,
+                gst_enabled: target.gst_enabled,
+                gst_rate: target.gst_rate,
+                gst_amount: target.gst_amount,
+                grand_total: target.grand_total,
+                items_snapshot: target.items || [],
+                edit_reason: 'Initial issued version',
+                changed_fields: {},
+                edited_by: target.created_by,
+                edited_by_name: target.created_by_name,
+                edited_by_role: target.created_by_role,
+                edited_at: target.created_at
+              }
+            ]
+
+      const nextVer = baseVersions.reduce((m, v) => Math.max(m, Number(v.version_number) || 1), 1) + 1
+      const nextVersionRow = {
+        id: `demo-ver-${target.id}-${nextVer}`,
+        version_number: nextVer,
+        document_number: target.document_number,
+        document_type: target.document_type,
+        source_type: target.source_type,
+        customer_name: String(input.customer_name || '').trim(),
+        customer_phone: String(input.customer_phone || '').trim() || null,
+        customer_email: String(input.customer_email || '').trim() || null,
+        customer_company: String(input.customer_company || '').trim() || null,
+        customer_address: String(input.customer_address || '').trim() || null,
+        original_work_summary: String(input.original_work_summary || '').trim() || null,
+        remarks: String(input.remarks || '').trim() || null,
+        ...totals,
+        items_snapshot: computedItems,
+        edit_reason: check.cleanReason,
+        changed_fields: {
+          old: { grand_total: target.grand_total, customer_name: target.customer_name },
+          new: { grand_total: totals.grand_total, customer_name: String(input.customer_name || '').trim() }
+        },
+        edited_by: adminUser?.id || 'demo-admin',
+        edited_by_name: adminUser?.fullName || 'Staff',
+        edited_by_role: adminUser?.role || 'superadmin',
+        edited_at: nowIso
+      }
+
+      const updatedDoc = {
+        ...target,
+        customer_name: nextVersionRow.customer_name,
+        customer_phone: nextVersionRow.customer_phone,
+        customer_email: nextVersionRow.customer_email,
+        customer_company: nextVersionRow.customer_company,
+        customer_address: nextVersionRow.customer_address,
+        original_work_summary: nextVersionRow.original_work_summary,
+        remarks: nextVersionRow.remarks,
+        ...totals,
+        ...paySummary,
+        current_version: nextVer,
+        last_edited_by: nextVersionRow.edited_by,
+        last_edited_by_name: nextVersionRow.edited_by_name,
+        last_edited_by_role: nextVersionRow.edited_by_role,
+        last_edited_at: nowIso,
+        last_edit_reason: check.cleanReason,
+        items: computedItems,
+        versions: [nextVersionRow, ...baseVersions]
+      }
+
+      const nextList = existing.map((d) => (d.id === input.documentId ? updatedDoc : d))
+      localStorage.setItem('ars_demo_billing_docs_v1', JSON.stringify(nextList))
+      return updatedDoc
+    },
+    [isLiveDatabase, adminUser]
+  )
+
+  const recordBillingInvoicePayment = useCallback(
+    async ({
+      documentId,
+      amount,
+      paymentDate,
+      paymentMode,
+      referenceNumber,
+      notes,
+      remainingBalance,
+      clientToken
+    }) => {
+      if (!canReceiveBillingPayments(adminUser)) {
+        throw new Error(
+          'Access denied: Recording invoice payments is restricted to Superadmin, Admin, Account, and HR roles.'
+        )
+      }
+
+      const check = validateBillingPaymentInput({
+        amount,
+        remainingBalance,
+        paymentDate,
+        paymentMode,
+        referenceNumber,
+        notes
+      })
+      if (!check.valid) {
+        const firstErr = Object.values(check.errors)[0] || 'Please fix the payment errors.'
+        throw new Error(firstErr)
+      }
+
+      const token = clientToken || generateBillingClientToken()
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('record_billing_invoice_payment', {
+          p_document_id: documentId,
+          p_amount: check.normalized.amount,
+          p_payment_date: check.normalized.paymentDate,
+          p_payment_mode: check.normalized.paymentMode,
+          p_reference_number: check.normalized.referenceNumber,
+          p_notes: check.normalized.notes,
+          p_client_token: token
+        })
+        if (error) {
+          throw buildBillingPostgrestError(error, 'record payment')
+        }
+        return data
+      }
+
+      // Demo fallback
+      const raw = localStorage.getItem('ars_demo_billing_docs_v1')
+      const existing = raw ? JSON.parse(raw) : []
+      const target = existing.find((d) => d.id === documentId)
+      if (!target) throw new Error('Billing document not found.')
+      const docType = String(target.document_type || '').toLowerCase().trim()
+      if (docType !== 'invoice' && docType !== 'challan') {
+        throw new Error('Payments can only be recorded against Invoices or Challans.')
+      }
+      if (target.status === 'cancelled') {
+        const typeLabel = docType === 'challan' ? 'Challan' : 'Invoice'
+        throw new Error(`Cannot record payment for cancelled ${typeLabel} #${target.document_number}.`)
+      }
+
+      const existingPayments = Array.isArray(target.payments) ? target.payments : []
+      if (existingPayments.some((p) => p.client_token === token)) {
+        return target
+      }
+
+      const currentSummary = computeInvoicePaymentSummary(target.grand_total, existingPayments)
+      if (check.normalized.amount > currentSummary.remaining_balance) {
+        throw new Error(`Overpayment prevented: Remaining balance is ₹${currentSummary.remaining_balance}.`)
+      }
+
+      const nextSeq = existingPayments.length + 1
+      const newPay = {
+        id: `demo-pay-${Date.now()}`,
+        payment_sequence: nextSeq,
+        amount: check.normalized.amount,
+        payment_date: check.normalized.paymentDate,
+        payment_mode: check.normalized.paymentMode,
+        reference_number: check.normalized.referenceNumber,
+        notes: check.normalized.notes,
+        client_token: token,
+        recorded_by: adminUser?.id || 'demo-admin',
+        recorded_by_name: adminUser?.fullName || 'Staff',
+        recorded_by_role: adminUser?.role || 'superadmin',
+        recorded_at: new Date().toISOString()
+      }
+      const nextPayments = [...existingPayments, newPay]
+      const nextSummary = computeInvoicePaymentSummary(target.grand_total, nextPayments)
+      const updatedDoc = {
+        ...target,
+        ...nextSummary,
+        payments: nextPayments
+      }
+      const nextList = existing.map((d) => (d.id === documentId ? updatedDoc : d))
+      localStorage.setItem('ars_demo_billing_docs_v1', JSON.stringify(nextList))
+      return updatedDoc
     },
     [isLiveDatabase, adminUser]
   )
@@ -5534,7 +5850,10 @@ export function AdminDataProvider({ children }) {
     fetchBillingDocuments,
     fetchBillingDocumentById,
     createBillingDocument,
+    editBillingDocument,
+    recordBillingInvoicePayment,
     cancelBillingDocument,
+    restoreBillingDocument,
     recordBillingDocumentPrint,
 
     // Enquiry Employee Assignment (Phase 4)

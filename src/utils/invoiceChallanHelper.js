@@ -34,18 +34,28 @@ export const BILLING_CREATE_ROLES = Object.freeze([
 export const BILLING_SCOPED_VIEW_ROLES = Object.freeze(['engineer', 'technical'])
 
 export const FIXED_GST_RATE = 18
-export const A5_PRINTABLE_WIDTH_MM = 132
-export const A5_PRINTABLE_HEIGHT_MM = 194
-export const A5_PRINTABLE_SAFE_HEIGHT_PX = 716
+export const BILLING_PAYMENT_MODES = Object.freeze([
+  'Cash',
+  'UPI',
+  'Bank Transfer',
+  'Card',
+  'Other'
+])
+export const A4_PRINTABLE_WIDTH_MM = 190
+export const A4_PRINTABLE_HEIGHT_MM = 277
+export const A4_PRINTABLE_SAFE_HEIGHT_PX = 1010
+export const A5_PRINTABLE_WIDTH_MM = A4_PRINTABLE_WIDTH_MM
+export const A5_PRINTABLE_HEIGHT_MM = A4_PRINTABLE_HEIGHT_MM
+export const A5_PRINTABLE_SAFE_HEIGHT_PX = A4_PRINTABLE_SAFE_HEIGHT_PX
 
 export function computeChallanOnePageFit({
   contentHeightPx,
-  maxHeightPx = A5_PRINTABLE_SAFE_HEIGHT_PX,
+  maxHeightPx = A4_PRINTABLE_SAFE_HEIGHT_PX,
   itemCount = 0
 } = {}) {
   const measured = Number(contentHeightPx)
-  const target = Number(maxHeightPx) > 0 ? Number(maxHeightPx) : A5_PRINTABLE_SAFE_HEIGHT_PX
-  const useCompactDensity = Number(itemCount) >= 8 || (Number.isFinite(measured) && measured > target)
+  const target = Number(maxHeightPx) > 0 ? Number(maxHeightPx) : A4_PRINTABLE_SAFE_HEIGHT_PX
+  const useCompactDensity = Number(itemCount) >= 12 || (Number.isFinite(measured) && measured > target)
 
   if (!Number.isFinite(measured) || measured <= 0) {
     return {
@@ -68,7 +78,7 @@ export function computeChallanOnePageFit({
   }
 
   const rawScale = target / measured
-  const scale = Math.max(0.35, Math.floor(rawScale * 1000) / 1000)
+  const scale = Math.max(0.32, Math.floor(rawScale * 1000) / 1000)
   const fittedHeightPx = Math.min(target, Math.ceil(measured * scale))
 
   return {
@@ -91,17 +101,17 @@ export const ARS_PRINT_BRANDING = Object.freeze({
 })
 
 export function canViewBillingDocuments(adminUser) {
-  const role = String(adminUser?.role || '').toLowerCase()
+  const role = String(adminUser?.role || '').toLowerCase().trim()
   return BILLING_VIEW_ROLES.includes(role)
 }
 
 export function canCreateBillingDocuments(adminUser) {
-  const role = String(adminUser?.role || '').toLowerCase()
+  const role = String(adminUser?.role || '').toLowerCase().trim()
   return BILLING_CREATE_ROLES.includes(role)
 }
 
 export function canCancelBillingDocuments(adminUser) {
-  const role = String(adminUser?.role || '').toLowerCase()
+  const role = String(adminUser?.role || '').toLowerCase().trim()
   return role === 'superadmin'
 }
 
@@ -531,6 +541,7 @@ export function filterBillingDocuments(
 
     if (!q) return true
     const numStr = String(d.document_number || '').toLowerCase()
+    const activeNumStr = String(d.active_document_number || '').toLowerCase()
     const enqStr = String(d.enquiry_number_snapshot || '').toLowerCase()
     const nameStr = String(d.customer_name || '').toLowerCase()
     const phoneStr = String(d.customer_phone || '').toLowerCase()
@@ -538,6 +549,7 @@ export function filterBillingDocuments(
 
     return (
       numStr.includes(q) ||
+      activeNumStr.includes(q) ||
       enqStr.includes(q) ||
       nameStr.includes(q) ||
       phoneStr.includes(q) ||
@@ -551,14 +563,233 @@ export function buildBillingPostgrestError(error, action = 'process') {
   const message = String(error?.message || '').trim()
   const missingMigration =
     code === 'PGRST202' ||
-    /could not find the function public\.(create_billing_document|get_billing_documents|get_billing_document_by_id|cancel_billing_document|record_billing_document_print)/i.test(
+    /could not find the function public\.(create_billing_document|get_billing_documents|get_billing_document_by_id|cancel_billing_document|restore_billing_document|record_billing_document_print|edit_billing_document|record_billing_invoice_payment)/i.test(
       message
     )
 
   if (missingMigration) {
+    const isV3Rpc = /restore_billing_document/i.test(message)
+    const isV2Rpc = /edit_billing_document|record_billing_invoice_payment/i.test(message)
     return new Error(
-      `Invoice / Challan database RPCs are not deployed yet (${code || 'PGRST202'}). Apply migration 20261210000001_invoice_challan_module.sql first.`
+      isV3Rpc
+        ? `Invoice / Challan Bin & Restore RPC is not deployed yet (${code || 'PGRST202'}). Apply migration 20261212000001_invoice_challan_bin_and_active_series.sql first.`
+        : isV2Rpc
+          ? `Invoice / Challan Edit & Payment RPCs are not deployed yet (${code || 'PGRST202'}). Apply migration 20261211000001_invoice_challan_versions_and_payments.sql first.`
+          : `Invoice / Challan database RPCs are not deployed yet (${code || 'PGRST202'}). Apply migration 20261210000001_invoice_challan_module.sql first.`
     )
   }
   return new Error(message || `Failed to ${action} billing document.`)
+}
+
+export function canRestoreBillingDocuments(adminUser) {
+  return canCancelBillingDocuments(adminUser)
+}
+
+export function getBillingDisplayNumber(doc) {
+  if (!doc) return ''
+  const isCancelled = String(doc.status || '').toLowerCase().trim() === 'cancelled'
+  if (isCancelled) {
+    return doc.document_number ?? ''
+  }
+  return doc.active_document_number ?? doc.document_number ?? ''
+}
+
+export function canEditBillingDocuments(adminUser) {
+  return canCreateBillingDocuments(adminUser)
+}
+
+export function canReceiveBillingPayments(adminUser) {
+  return canCreateBillingDocuments(adminUser)
+}
+
+export function shouldShowBillingReceivedButton(adminUser, doc) {
+  if (!canReceiveBillingPayments(adminUser) || !doc) return false
+  const docType = String(doc.document_type || '').toLowerCase().trim()
+  if (docType !== 'invoice' && docType !== 'challan') return false
+  const status = String(doc.status || '').toLowerCase().trim()
+  if (status === 'cancelled') return false
+  const explicitStatus = String(doc.payment_status || '').toLowerCase().trim()
+  if (explicitStatus === 'paid') return false
+  const summary = computeInvoicePaymentSummary(doc.grand_total, doc.payments, doc.total_received)
+  if (summary.payment_status === 'Paid') return false
+  return true
+}
+
+export const shouldShowInvoiceReceivedButton = shouldShowBillingReceivedButton
+
+export function getTodayISTDateString(dateObj = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(dateObj)
+  const getPart = (t) => parts.find((p) => p.type === t)?.value || ''
+  return `${getPart('year')}-${getPart('month')}-${getPart('day')}`
+}
+
+export function computeInvoicePaymentSummary(
+  grandTotal,
+  payments = [],
+  fallbackTotalReceived = null
+) {
+  const total = Number(grandTotal)
+  const safeGrandTotal = Number.isFinite(total) && total >= 0 ? Number(total.toFixed(2)) : 0
+
+  let totalReceived = 0
+  if (Array.isArray(payments) && payments.length > 0) {
+    totalReceived = payments.reduce((sum, p) => {
+      const amt = Number(p?.amount)
+      return Number.isFinite(amt) && amt > 0 ? sum + amt : sum
+    }, 0)
+  } else if (fallbackTotalReceived !== null && fallbackTotalReceived !== undefined) {
+    const fb = Number(fallbackTotalReceived)
+    if (Number.isFinite(fb) && fb >= 0) totalReceived = fb
+  }
+
+  totalReceived = Number(totalReceived.toFixed(2))
+  const remaining_balance = Number(Math.max(safeGrandTotal - totalReceived, 0).toFixed(2))
+
+  let payment_status = 'Unpaid'
+  if (totalReceived > 0 && remaining_balance > 0) {
+    payment_status = 'Partially Paid'
+  } else if (totalReceived > 0 && remaining_balance <= 0) {
+    payment_status = 'Paid'
+  }
+
+  return {
+    total_received: totalReceived,
+    remaining_balance,
+    payment_status
+  }
+}
+
+export function buildBillingPrintPaymentDetails(documentRecord) {
+  if (!documentRecord) {
+    return {
+      grand_total: 0,
+      total_received: 0,
+      remaining_balance: 0,
+      payment_status: 'Unpaid',
+      previous_received: 0,
+      latest_payment: null,
+      latest_payment_amount: 0,
+      payments: [],
+      has_payments: false
+    }
+  }
+
+  const grandTotalNum = Number(documentRecord.grand_total)
+  const safeGrandTotal = Number.isFinite(grandTotalNum) && grandTotalNum >= 0 ? Number(grandTotalNum.toFixed(2)) : 0
+
+  const rawPayments = Array.isArray(documentRecord.payments) ? documentRecord.payments : []
+  const payments = [...rawPayments].sort(
+    (a, b) => (Number(a?.payment_sequence) || 0) - (Number(b?.payment_sequence) || 0)
+  )
+
+  const summary = computeInvoicePaymentSummary(
+    safeGrandTotal,
+    payments,
+    documentRecord.total_received
+  )
+
+  const latestPayment = payments.length > 0 ? payments[payments.length - 1] : null
+  const latestAmount = latestPayment ? Number(latestPayment.amount) || 0 : 0
+  const previousReceived = latestPayment
+    ? Number(Math.max(summary.total_received - latestAmount, 0).toFixed(2))
+    : 0
+
+  return {
+    grand_total: safeGrandTotal,
+    total_received: summary.total_received,
+    remaining_balance: summary.remaining_balance,
+    payment_status: summary.payment_status,
+    previous_received: previousReceived,
+    latest_payment: latestPayment,
+    latest_payment_amount: Number(latestAmount.toFixed(2)),
+    payments,
+    has_payments: payments.length > 0
+  }
+}
+
+export function validateBillingEditInput({
+  document_type,
+  source_type,
+  enquiry_id,
+  customer_name,
+  items = [],
+  gst_enabled = false,
+  edit_reason = ''
+}) {
+  const base = validateBillingDocumentInput({
+    document_type,
+    source_type,
+    enquiry_id,
+    customer_name,
+    items,
+    gst_enabled
+  })
+  const errors = { ...base.errors }
+  const cleanReason = String(edit_reason || '').trim()
+  if (cleanReason.length < 5 || cleanReason.length > 500) {
+    errors.edit_reason = 'Reason for change is required (5–500 characters).'
+  }
+
+  return {
+    ...base,
+    valid: Object.keys(errors).length === 0 && base.itemErrors.every((r) => Object.keys(r).length === 0),
+    errors,
+    cleanReason
+  }
+}
+
+export function validateBillingPaymentInput({
+  amount,
+  remainingBalance,
+  paymentDate,
+  paymentMode,
+  referenceNumber = '',
+  notes = ''
+}) {
+  const errors = {}
+  const numAmt = Number(amount)
+  const rem = Number(remainingBalance)
+
+  if (!Number.isFinite(numAmt) || numAmt <= 0) {
+    errors.amount = 'Payment amount must be greater than 0.'
+  } else if (Number.isFinite(rem) && Number(numAmt.toFixed(2)) > Number(rem.toFixed(2))) {
+    errors.amount = `Overpayment prevented: Maximum receivable balance is ${formatBillingINR(Math.max(rem, 0))}.`
+  }
+
+  const mode = String(paymentMode || '').trim()
+  if (!BILLING_PAYMENT_MODES.includes(mode)) {
+    errors.paymentMode = 'Select a valid payment mode (Cash, UPI, Bank Transfer, Card, Other).'
+  }
+
+  const dateStr = String(paymentDate || '').trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
+    errors.paymentDate = 'Valid payment date (YYYY-MM-DD) is required.'
+  }
+
+  const ref = String(referenceNumber || '').trim()
+  if (ref.length > 120) {
+    errors.referenceNumber = 'Reference number cannot exceed 120 characters.'
+  }
+
+  const cleanNotes = String(notes || '').trim()
+  if (cleanNotes.length > 500) {
+    errors.notes = 'Notes cannot exceed 500 characters.'
+  }
+
+  return {
+    valid: Object.keys(errors).length === 0,
+    errors,
+    normalized: {
+      amount: Number.isFinite(numAmt) ? Number(numAmt.toFixed(2)) : 0,
+      paymentDate: dateStr,
+      paymentMode: mode,
+      referenceNumber: ref || null,
+      notes: cleanNotes || null
+    }
+  }
 }

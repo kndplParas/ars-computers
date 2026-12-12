@@ -17114,8 +17114,14 @@
    INVOICE / CHALLAN — A5 PORTRAIT PRINT LAYOUT (148mm x 210mm)
    ========================================================================== */
 @page {
-  size: A5 portrait;
-  margin: 8mm;
+  size: A4 portrait;
+  margin: 10mm;
+  @top-left { content: none; }
+  @top-center { content: none; }
+  @top-right { content: none; }
+  @bottom-left { content: none; }
+  @bottom-center { content: none; }
+  @bottom-right { content: none; }
 }
 
 .ars-print-stamp-img {
@@ -17126,23 +17132,25 @@
   opacity: 1;
 }
 
-/* Off-screen/synchronous A5 width & typography emulation for Challan 1-page measurement */
-.ars-a5-print-sheet--challan.ars-challan-measuring {
-  width: 132mm !important;
-  max-width: 132mm !important;
+/* Off-screen/synchronous A4 width & typography emulation for 1-page measurement */
+.ars-a5-print-sheet.ars-challan-measuring {
+  width: 190mm !important;
+  max-width: 190mm !important;
   padding: 0 !important;
   margin: 0 auto !important;
-  font-size: 8pt !important;
-  line-height: 1.24 !important;
+  font-size: 9pt !important;
+  line-height: 1.28 !important;
 }
 
 .ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-logo {
-  width: 11.5mm !important;
-  height: 11.5mm !important;
+  width: 11mm !important;
+  height: 11mm !important;
+  object-fit: contain !important;
 }
 
-.ars-a5-print-sheet--challan.ars-challan-measuring h1 {
-  font-size: 11.5pt !important;
+.ars-a5-print-sheet--challan.ars-challan-measuring h1.ars-print-company-name {
+  font-size: 13pt !important;
+  font-weight: 900 !important;
 }
 
 .ars-a5-print-sheet--challan.ars-challan-measuring .ars-print-header {
@@ -17279,8 +17287,12 @@
   }
 
   .ars-a5-print-sheet--challan {
-    font-size: 8pt !important;
-    line-height: 1.24 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    font-size: 8.4pt !important;
+    line-height: 1.26 !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
     page-break-after: avoid !important;
@@ -17288,10 +17300,12 @@
   }
 
   .ars-challan-fit-frame.ars-challan-print-fitted {
-    width: 132mm !important;
+    width: 100% !important;
+    max-width: 100% !important;
     height: var(--ars-challan-frame-height, auto) !important;
-    max-height: 192mm !important;
-    margin: 0 auto !important;
+    max-height: 275mm !important;
+    margin: 0 !important;
+    padding: 0 !important;
     overflow: visible !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
@@ -17299,20 +17313,44 @@
     break-after: avoid !important;
   }
 
-  .ars-challan-fit-frame.ars-challan-scaled .ars-a5-print-sheet--challan {
-    width: 132mm !important;
-    max-width: 132mm !important;
-    transform: scale(var(--ars-challan-scale, 1)) !important;
-    transform-origin: top center !important;
+  .ars-challan-fit-frame.ars-challan-scaled .ars-a5-print-sheet {
+    width: 100% !important;
+    max-width: 100% !important;
+    zoom: var(--ars-challan-scale, 1) !important;
+  }
+
+  .ars-a5-print-sheet--challan table.ars-print-table th:nth-child(1),
+  .ars-a5-print-sheet--challan table.ars-print-table td:nth-child(1) {
+    width: 28px !important;
+  }
+
+  .ars-a5-print-sheet--challan table.ars-print-table th:nth-child(3),
+  .ars-a5-print-sheet--challan table.ars-print-table td:nth-child(3) {
+    width: 38px !important;
+  }
+
+  .ars-a5-print-sheet--challan table.ars-print-table th:nth-child(4),
+  .ars-a5-print-sheet--challan table.ars-print-table td:nth-child(4) {
+    width: 64px !important;
+  }
+
+  .ars-a5-print-sheet--challan table.ars-print-table th:nth-child(5),
+  .ars-a5-print-sheet--challan table.ars-print-table td:nth-child(5) {
+    width: 72px !important;
   }
 
   .ars-a5-print-sheet .ars-print-logo {
-    width: 11.5mm !important;
-    height: 11.5mm !important;
+    width: 11mm !important;
+    height: 11mm !important;
+    object-fit: contain !important;
   }
 
-  .ars-a5-print-sheet h1 {
-    font-size: 11.5pt !important;
+  .ars-a5-print-sheet h1.ars-print-company-name {
+    font-size: 13pt !important;
+    font-weight: 900 !important;
+    color: #0B1F3A !important;
+    letter-spacing: 0.04em !important;
+    line-height: 1.05 !important;
   }
 
   .ars-a5-print-sheet .ars-print-doc-badge {
