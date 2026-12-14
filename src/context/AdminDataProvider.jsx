@@ -1426,17 +1426,6 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
-
         await loadAdminEnquiries()
         return data
       }
@@ -1537,17 +1526,6 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -1832,17 +1810,6 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
-
         await loadAdminEnquiries()
         return data
       }
@@ -1880,17 +1847,6 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -2687,17 +2643,6 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
-
         await loadAdminEnquiries()
         return data
       }
@@ -2741,17 +2686,6 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -2806,17 +2740,6 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
-
         await loadAdminEnquiries()
         return data
       }
@@ -2853,17 +2776,6 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -2915,16 +2827,6 @@ export function AdminDataProvider({ children }) {
           p_reason: cleanReason
         })
         if (error) throw error
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -2995,16 +2897,6 @@ export function AdminDataProvider({ children }) {
           p_reason: reason
         })
         if (error) throw error
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data
@@ -3394,17 +3286,6 @@ export function AdminDataProvider({ children }) {
 
         if (error) throw error
 
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
-
         await loadAdminEnquiries()
         return data
       }
@@ -3467,17 +3348,6 @@ export function AdminDataProvider({ children }) {
         })
 
         if (error) throw error
-
-        if (newId && itemsValidation.normalizedItems.length > 0) {
-          const { error: receivedItemsErr } = await supabase.rpc('record_enquiry_received_items', {
-            p_enquiry_id: newId,
-            p_items: itemsValidation.normalizedItems,
-            p_client_token: received_items_client_token || generateReceivedItemsClientToken()
-          })
-          if (receivedItemsErr) {
-            throw buildReceivedItemsPostgrestError(receivedItemsErr, 'record')
-          }
-        }
 
         await loadAdminEnquiries()
         return data

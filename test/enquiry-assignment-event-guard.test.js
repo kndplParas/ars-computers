@@ -101,4 +101,19 @@ test('Suite 2: AdminDataProvider Fail-Closed Invariants for RPC Arguments', asyn
       'selfAssignEnquiry RPC payload must include all 4 parameters matching PostgreSQL signature'
     )
   })
+
+  await t.test('assignEnquiryEmployee and selfAssignEnquiry never reference undefined newId', () => {
+    const newIdMatches = providerSource.match(/\bnewId\b/g) || []
+    assert.equal(
+      newIdMatches.length,
+      5,
+      'newId must only appear inside createAdminEnquiry (5 occurrences), never in assignment/note/edit handlers'
+    )
+    const assignStart = providerSource.indexOf('const assignEnquiryEmployee')
+    const assignBlock = providerSource.slice(assignStart, assignStart + 2000)
+    assert.doesNotMatch(assignBlock, /\bnewId\b/, 'assignEnquiryEmployee must not reference undefined newId')
+    const selfStart = providerSource.indexOf('const selfAssignEnquiry')
+    const selfBlock = providerSource.slice(selfStart, selfStart + 1500)
+    assert.doesNotMatch(selfBlock, /\bnewId\b/, 'selfAssignEnquiry must not reference undefined newId')
+  })
 })
