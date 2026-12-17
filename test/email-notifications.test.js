@@ -1019,7 +1019,12 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
       }),
       CONTACT_ENV,
       {},
-      { fetchImpl: trackedRecoveringFetch, logger: QUIET_LOGGER, now }
+      {
+        fetchImpl: trackedRecoveringFetch,
+        checkRateLimit: async () => ({ ok: true, allowed: true, retryAfterSeconds: 0 }),
+        logger: QUIET_LOGGER,
+        now
+      }
     )
     assert.equal(recovered.status, 200)
     const recoveredBody = await recovered.json()
@@ -1087,6 +1092,7 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
     assert.equal(crossSiteRes.status, 403)
 
     // Oversized body (>8192 bytes) -> 413
+    const allowRateLimit = async () => ({ ok: true, allowed: true, retryAfterSeconds: 0 })
     const oversizedRes = await worker.fetch(
       new Request('https://arscomputer.com/api/contact/notify', {
         method: 'POST',
@@ -1099,7 +1105,7 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
       }),
       CONTACT_ENV,
       {},
-      { logger: QUIET_LOGGER, now }
+      { checkRateLimit: allowRateLimit, logger: QUIET_LOGGER, now }
     )
     assert.equal(oversizedRes.status, 413)
 
@@ -1128,7 +1134,7 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
           }),
           CONTACT_ENV,
           {},
-          { fetchImpl: slowFetch, logger: QUIET_LOGGER, now }
+          { fetchImpl: slowFetch, checkRateLimit: allowRateLimit, logger: QUIET_LOGGER, now }
         )
       )
     )
@@ -1142,6 +1148,12 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
 
     // Per-IP rate limit blocks >15 requests per 60s window
     resetContactNotifyRateLimit()
+    const ipCounts = new Map()
+    const checkTestIpRateLimit = async (ip) => {
+      const next = (ipCounts.get(ip) || 0) + 1
+      ipCounts.set(ip, next)
+      return { ok: true, allowed: next <= 15, retryAfterSeconds: next <= 15 ? 0 : 60 }
+    }
     for (let attempt = 0; attempt < 15; attempt += 1) {
       const badRes = await worker.fetch(
         new Request('https://arscomputer.com/api/contact/notify', {
@@ -1155,7 +1167,7 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
         }),
         CONTACT_ENV,
         {},
-        { logger: QUIET_LOGGER, now }
+        { checkRateLimit: checkTestIpRateLimit, logger: QUIET_LOGGER, now }
       )
       assert.equal(badRes.status, 400)
     }
@@ -1172,7 +1184,7 @@ describe('Contact Us email-only notifications to arscomputer.ukdrdr@gmail.com', 
       }),
       CONTACT_ENV,
       {},
-      { logger: QUIET_LOGGER, now }
+      { checkRateLimit: checkTestIpRateLimit, logger: QUIET_LOGGER, now }
     )
     assert.equal(throttledRes.status, 429)
     assert.ok(Number(throttledRes.headers.get('retry-after')) >= 1)

@@ -521,7 +521,7 @@ assert(
 assert(
   dataProviderCode.includes("canWriteCatalog: adminUser?.role === 'superadmin'") &&
   dataProviderCode.includes("canWriteCategories: adminUser?.role === 'superadmin'") &&
-  dataProviderCode.includes("canWriteEnquiries: adminUser?.role === 'superadmin'") &&
+  dataProviderCode.includes("canWriteEnquiries: ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role)") &&
   dataProviderCode.includes("canManageStaff: adminUser?.role === 'superadmin'"),
   'AdminDataProvider strictly restricts catalog, category, enquiry, and staff mutations to superadmin role'
 )

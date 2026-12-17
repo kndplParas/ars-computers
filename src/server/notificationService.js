@@ -1776,7 +1776,6 @@ export async function handleContactNotifyRequest(request, env = {}, deps = {}) {
 }
 
 export function resetContactNotifyRateLimit() {
-  contactNotifyRateLimits.clear()
   recentContactSubmissions.clear()
 }
 
