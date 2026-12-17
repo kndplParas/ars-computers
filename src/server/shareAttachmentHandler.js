@@ -13,85 +13,54 @@
 import { createClient } from '@supabase/supabase-js'
 import crypto from 'node:crypto'
 
-// Local Development & Single-Instance Rate Limiting
-// NOTE (Priority 3 Remediation):
-// In production on Cloudflare Pages, edge isolates run across distributed data centers with
-// independent heap memory. Therefore, these in-memory Maps serve strictly as local development
-// emulation and secondary defense. Production distributed protection MUST be configured via
-// Cloudflare WAF Rate Limiting rules (see docs/CLOUDFLARE_RATE_LIMITING_AND_LOG_RETENTION.md).
-const ipRequestCounts = new Map() // ip -> { count, resetAt }
-const ipFailedAttempts = new Map() // ip -> { count, blockedUntil }
-
-const RATE_LIMIT_WINDOW_MS = 60 * 1000 // 1 minute
+// Distributed Rate Limiting via PostgreSQL (worker_ip_rate_limits)
+const RATE_LIMIT_SCOPE = 'attachment_download'
+const RATE_LIMIT_WINDOW_SECONDS = 60 // 1 minute
 const MAX_REQUESTS_PER_WINDOW = 30 // 30 requests per minute
 const MAX_FAILED_ATTEMPTS = 5 // 5 failed tokens
-const BLOCK_DURATION_MS = 15 * 60 * 1000 // 15 minutes block
+const BLOCK_DURATION_SECONDS = 15 * 60 // 15 minutes block
 
-/**
- * Clean up stale rate-limiting entries
- */
-function cleanupRateLimitEntries(now) {
-  for (const [ip, data] of ipRequestCounts.entries()) {
-    if (now > data.resetAt) ipRequestCounts.delete(ip)
+function hashAttachmentClientIp(clientIp) {
+  return crypto.createHash('sha256').update(`ars-attachment:${clientIp}`).digest('hex')
+}
+
+export async function checkRateLimit(serverClient, clientIp) {
+  if (!serverClient) {
+    return { allowed: false, reason: 'THROTTLE_UNAVAILABLE', retryAfterSeconds: 60 }
   }
-  for (const [ip, data] of ipFailedAttempts.entries()) {
-    if (data.blockedUntil > 0 && now > data.blockedUntil) ipFailedAttempts.delete(ip)
+  const ipHash = hashAttachmentClientIp(clientIp)
+  const { data, error } = await serverClient.rpc('check_worker_rate_limit', {
+    p_scope: RATE_LIMIT_SCOPE,
+    p_ip_hash: ipHash,
+    p_window_seconds: RATE_LIMIT_WINDOW_SECONDS,
+    p_max_requests: MAX_REQUESTS_PER_WINDOW,
+    p_increment: true
+  })
+  if (error || !data) {
+    return { allowed: false, reason: 'THROTTLE_UNAVAILABLE', retryAfterSeconds: 60 }
+  }
+  return {
+    allowed: data.allowed === true,
+    reason: data.reason || null,
+    retryAfterSeconds: Number(data.retry_after_seconds || BLOCK_DURATION_SECONDS)
   }
 }
 
-/**
- * Check and record client IP for rate limiting
- */
-export function checkRateLimit(clientIp) {
-  const now = Date.now()
-  if (Math.random() < 0.05) cleanupRateLimitEntries(now)
-
-  // Check brute-force block
-  const blockData = ipFailedAttempts.get(clientIp)
-  if (blockData && blockData.blockedUntil > 0 && now < blockData.blockedUntil) {
-    return { allowed: false, reason: 'BLOCKED' }
-  }
-
-  // Check window rate limit
-  let reqData = ipRequestCounts.get(clientIp)
-  if (!reqData || now > reqData.resetAt) {
-    reqData = { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS }
-    ipRequestCounts.set(clientIp, reqData)
-  } else {
-    reqData.count += 1
-    if (reqData.count > MAX_REQUESTS_PER_WINDOW) {
-      return { allowed: false, reason: 'RATE_LIMIT_EXCEEDED' }
-    }
-  }
-
-  return { allowed: true }
+export async function recordFailedAttempt(serverClient, clientIp) {
+  if (!serverClient) return
+  const ipHash = hashAttachmentClientIp(clientIp)
+  await serverClient.rpc('record_worker_failed_attempt', {
+    p_scope: RATE_LIMIT_SCOPE,
+    p_ip_hash: ipHash,
+    p_max_failures: MAX_FAILED_ATTEMPTS,
+    p_block_seconds: BLOCK_DURATION_SECONDS
+  })
 }
 
 /**
- * Record a failed attempt (invalid, expired, or revoked token)
+ * Legacy no-op export preserved for test compatibility (throttling is now DB-backed).
  */
-export function recordFailedAttempt(clientIp) {
-  const now = Date.now()
-  let failed = ipFailedAttempts.get(clientIp)
-  if (!failed || (failed.blockedUntil > 0 && now > failed.blockedUntil)) {
-    failed = { count: 1, blockedUntil: 0 }
-    ipFailedAttempts.set(clientIp, failed)
-  } else {
-    failed.count += 1
-  }
-
-  if (failed.count >= MAX_FAILED_ATTEMPTS) {
-    failed.blockedUntil = now + BLOCK_DURATION_MS
-  }
-}
-
-/**
- * Reset rate limit stores (used for testing)
- */
-export function resetRateLimitsForTesting() {
-  ipRequestCounts.clear()
-  ipFailedAttempts.clear()
-}
+export function resetRateLimitsForTesting() {}
 
 /**
  * Main Download Proxy Handler
@@ -114,15 +83,43 @@ export async function handleCustomerAttachmentDownload({
   const cleanIp = String(clientIp || '0.0.0.0').trim()
   const cleanUa = String(userAgent || 'Unknown').trim()
 
-  // 1. Rate Limiting Check
-  const rateLimit = checkRateLimit(cleanIp)
+  if (!supabaseUrl || !serviceRoleKey) {
+    console.error('Missing server Supabase configuration for attachment proxy.')
+    return {
+      status: 503,
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, private' },
+      body: JSON.stringify({ success: false, error: 'Service temporarily unavailable.' })
+    }
+  }
+
+  // 1. Initialize Trusted Server Client (for shared DB throttling & token resolution)
+  const serverClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false }
+  })
+
+  // 2. Shared Distributed Rate Limiting Check (fail closed if unavailable)
+  const rateLimit = await checkRateLimit(serverClient, cleanIp)
   if (!rateLimit.allowed) {
+    if (rateLimit.reason === 'THROTTLE_UNAVAILABLE') {
+      return {
+        status: 503,
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store, private',
+          'Retry-After': '60'
+        },
+        body: JSON.stringify({
+          success: false,
+          error: 'Service temporarily unavailable. Please try again shortly.'
+        })
+      }
+    }
     return {
       status: 429,
       headers: {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store, private',
-        'Retry-After': '900'
+        'Retry-After': String(rateLimit.retryAfterSeconds || BLOCK_DURATION_SECONDS)
       },
       body: JSON.stringify({
         success: false,
@@ -131,9 +128,9 @@ export async function handleCustomerAttachmentDownload({
     }
   }
 
-  // 2. Token Format Validation (Must be exactly 64 hex characters)
+  // 3. Token Format Validation (Must be exactly 64 hex characters)
   if (!token || typeof token !== 'string' || !/^[0-9a-f]{64}$/i.test(token.trim())) {
-    recordFailedAttempt(cleanIp)
+    await recordFailedAttempt(serverClient, cleanIp)
     return {
       status: 410,
       headers: {
@@ -149,23 +146,9 @@ export async function handleCustomerAttachmentDownload({
 
   const cleanToken = token.trim().toLowerCase()
 
-  // 3. Compute SHA-256 Token Hash at Rest
+  // 4. Compute SHA-256 Token Hash at Rest
   const tokenBytes = Buffer.from(cleanToken, 'hex')
   const tokenHash = crypto.createHash('sha256').update(tokenBytes).digest('hex')
-
-  if (!supabaseUrl || !serviceRoleKey) {
-    console.error('Missing server Supabase configuration for attachment proxy.')
-    return {
-      status: 500,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store, private' },
-      body: JSON.stringify({ success: false, error: 'Server configuration error.' })
-    }
-  }
-
-  // 4. Initialize Trusted Server Client
-  const serverClient = createClient(supabaseUrl, serviceRoleKey, {
-    auth: { persistSession: false }
-  })
 
   // 5. Resolve Token via Database RPC
   const { data: resolveResult, error: rpcError } = await serverClient.rpc(
@@ -178,7 +161,7 @@ export async function handleCustomerAttachmentDownload({
   )
 
   if (rpcError || !resolveResult || !resolveResult.valid) {
-    recordFailedAttempt(cleanIp)
+    await recordFailedAttempt(serverClient, cleanIp)
     return {
       status: 410,
       headers: {
@@ -215,7 +198,7 @@ export async function handleCustomerAttachmentDownload({
 
   // 7. Stream Response Directly with Strict Security & No-Store Headers
   // Sanitize filename for Content-Disposition header
-  const safeFilename = originalFilename.replace(/["\r\n\\]/g, '_')
+  const safeFilename = originalFilename.replace(/[\x00-\x1f\x7f"\\;]/g, '_')
 
   return {
     status: 200,

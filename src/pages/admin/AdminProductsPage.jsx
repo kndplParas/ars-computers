@@ -1383,11 +1383,13 @@ export default function AdminProductsPage() {
                     value={formData.category_id}
                     onChange={(e) => setFormData({ ...formData, category_id: e.target.value })}
                   >
-                    {categories.map((cat) => (
-                      <option key={cat.slug || cat.id} value={cat.slug || cat.id}>
-                        {cat.title || cat.name}
-                      </option>
-                    ))}
+                    {categories
+                      .filter((cat) => cat.is_active !== false || (editingProduct && (cat.slug === formData.category_id || cat.id === formData.category_id)))
+                      .map((cat) => (
+                        <option key={cat.slug || cat.id} value={cat.slug || cat.id}>
+                          {cat.title || cat.name}{cat.is_active === false ? ' (Inactive)' : ''}
+                        </option>
+                      ))}
                   </select>
                   {formErrors.category_id && (
                     <span className="form-field-error">{formErrors.category_id}</span>

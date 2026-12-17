@@ -1,296 +1,174 @@
 -- ============================================================================
--- ARS Computers — Catalog Seed Data Script
+-- ARS Computers — Canonical Catalog Seed Data Script (5 Categories, 79 Products)
 -- File: supabase/seed.sql
--- ============================================================================
--- PURPOSE:
--- Repeatable seed script mapping verified category and product items from
--- the existing source data (src/data/categories.js) into the Supabase database.
---
--- SAFETY & REPEATABILITY:
--- Uses `ON CONFLICT (slug) DO UPDATE` to ensure safe, idempotent execution.
--- Rerunning this file will update existing records without creating duplicates.
---
--- BUSINESS DECISION FLAGS (UNINVENTED FIELDS):
--- In strict adherence to integrity constraints, the following fields are NOT
--- invented and are left as NULL or defaults pending real business data:
---   1. price           -> NULL (Quotation-based; pending retail price list)
---   2. cost_price      -> NULL (Strictly private; pending procurement cost data)
---   3. sku             -> NULL (Pending physical store/warehouse barcode scheme)
---   4. brand           -> NULL (Pending specific OEM brand per SKU allocation)
---   5. model           -> NULL (Pending specific manufacturer model numbers)
---   6. stock_quantity  -> 0 (Default count; pending on-site inventory audit)
---   7. images          -> ARRAY[]::TEXT[] (Pending verified showroom photos)
---   8. spec_attributes -> '{}'::jsonb (Pending structured hardware parameters)
+-- Idempotent: ON CONFLICT (slug) DO NOTHING preserves all existing production rows.
 -- ============================================================================
 
--- ----------------------------------------------------------------------------
--- 1. SEED CATEGORIES (5 Core Hardware & Security Categories)
--- ----------------------------------------------------------------------------
-
-INSERT INTO public.categories (
-  slug,
-  title,
-  short_title,
-  tagline,
-  description,
-  icon,
-  badge,
-  display_order,
-  is_active
-)
+INSERT INTO public.categories (slug, title, short_title, tagline, description, icon, badge, display_order, is_active)
 VALUES
-  (
-    'computer-laptop',
-    'Computer / Laptop',
-    'Computer / Laptop',
-    'High-performance Desktops, Custom PCs & Laptops',
-    'Latest generation business & gaming laptops, custom-assembled desktop rigs, and enterprise workstations tailored to your workload.',
-    '💻',
-    'Popular',
-    1,
-    true
-  ),
-  (
-    'cctv',
-    'CCTV',
-    'CCTV',
-    'HD Surveillance & Smart Monitoring Systems',
-    'High-definition IP cameras, dome & bullet security setups, DVR/NVR recorders, and remote mobile surveillance solutions.',
-    '📹',
-    'Security',
-    2,
-    true
-  ),
-  (
-    'printer',
-    'Printer',
-    'Printer',
-    'Laser, Ink Tank & Multi-function Office Printers',
-    'All-in-one printers, heavy-duty laser printing equipment, wireless office multifunction systems, and genuine ink/toner solutions.',
-    '🖨️',
-    'Office',
-    3,
-    true
-  ),
-  (
-    'biometric-machine',
-    'Biometric Machine',
-    'Biometric Machine',
-    'Time-Attendance & Access Control Devices',
-    'Fingerprint, RFID card, and AI facial recognition biometric attendance machines with automated payroll and door access integration.',
-    '🛡️',
-    'Enterprise',
-    4,
-    true
-  ),
-  (
-    'accessories',
-    'Accessories',
-    'Accessories',
-    'Keyboards, Storage, Routers & Cables',
-    'Premium mechanical keyboards, ergonomic mice, NVMe SSDs, high-gain Wi-Fi routers, power supplies, and certified connectivity cables.',
-    '🔌',
-    'Essentials',
-    5,
-    true
-  )
-ON CONFLICT (slug) DO UPDATE SET
-  title = EXCLUDED.title,
-  short_title = EXCLUDED.short_title,
-  tagline = EXCLUDED.tagline,
-  description = EXCLUDED.description,
-  icon = EXCLUDED.icon,
-  badge = EXCLUDED.badge,
-  display_order = EXCLUDED.display_order,
-  is_active = EXCLUDED.is_active,
-  updated_at = timezone('utc'::text, now());
+  ('computer-laptop', 'Computer / Laptop', 'Computer / Laptop', 'High-performance Desktops, Custom PCs & Laptops', 'Distinct business laptops, dedicated gaming notebooks, custom-assembled liquid-cooled desktop rigs, and enterprise CAD workstations.', '💻', 'Popular', 1, true),
+  ('cctv', 'CCTV', 'CCTV', 'HD Surveillance & Smart Monitoring Systems', 'High-definition dome and bullet IP cameras, full-color ColorVu night vision, motorized PTZ surveillance, and standalone video recorders.', '📹', 'Security', 2, true),
+  ('printer', 'Printer', 'Printer', 'Laser, Ink Tank & Multi-function Office Printers', 'Continuous ink tank multifunction printers, high-speed monochrome laser printers, heavy-duty color laser copiers, and POS billing units.', '🖨️', 'Office', 3, true),
+  ('biometric-machine', 'Biometric Machine', 'Biometric Machine', 'Time-Attendance & Access Control Devices', 'AI facial recognition attendance systems, optical fingerprint sensors, RFID card punching terminals, and door access controller hardware.', '🛡️', 'Enterprise', 4, true),
+  ('accessories', 'Accessories', 'Accessories', 'Keyboards, Storage, Components & Cables', 'Individual solid-state drives, hard drives, RAM modules, cooling components, power supplies, keyboards, mice, and connectivity cables.', '🔌', 'Essentials', 5, true)
+ON CONFLICT (slug) DO NOTHING;
 
--- ----------------------------------------------------------------------------
--- 2. SEED PRODUCTS (20 Verified Product Offerings Across 5 Categories)
--- ----------------------------------------------------------------------------
-
--- Category 1: Computer / Laptop (4 products)
-INSERT INTO public.products (
-  category_id,
-  name,
-  slug,
-  spec_summary,
-  is_featured,
-  is_active
-)
+INSERT INTO public.products (category_id, name, slug, spec_summary, is_featured, is_active)
 VALUES
-  (
-    (SELECT id FROM public.categories WHERE slug = 'computer-laptop'),
-    'Business Laptops (Dell, HP, Lenovo, Asus)',
-    'business-laptops-dell-hp-lenovo-asus',
-    'Intel Core i5/i7 & Ryzen 7, 16GB RAM, 512GB SSD',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'computer-laptop'),
-    'Custom Gaming & Studio Desktops',
-    'custom-gaming-studio-desktops',
-    'RTX 40-Series GPUs, Liquid Cooling, DDR5 memory',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'computer-laptop'),
-    'Commercial All-in-One (AIO) PCs',
-    'commercial-all-in-one-aio-pcs',
-    '24" & 27" IPS Anti-glare displays, wireless peripherals',
-    false,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'computer-laptop'),
-    'Workstation Towers for CAD / 3D',
-    'workstation-towers-cad-3d',
-    'ECC Memory, Intel Xeon / AMD Threadripper options',
-    false,
-    true
-  ),
-
--- Category 2: CCTV Surveillance (4 products)
-  (
-    (SELECT id FROM public.categories WHERE slug = 'cctv'),
-    'Full HD Dome & Bullet IP Cameras',
-    'full-hd-dome-bullet-ip-cameras',
-    'Night Vision, Motion Detection, Weatherproof IP67',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'cctv'),
-    '4K ColorVu / Starlight Cameras',
-    '4k-colorvu-starlight-cameras',
-    '24/7 Full-Color imaging in ultra low-light conditions',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'cctv'),
-    'Network Video Recorders (NVR / DVR)',
-    'network-video-recorders-nvr-dvr',
-    '8/16/32 Channel with surveillance-grade 4TB-10TB HDDs',
-    false,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'cctv'),
-    'PTZ 360° Zoom Cameras',
-    'ptz-360-zoom-cameras',
-    'Auto-tracking, Optical zoom, 2-way audio intercom',
-    false,
-    true
-  ),
-
--- Category 3: Printer (4 products)
-  (
-    (SELECT id FROM public.categories WHERE slug = 'printer'),
-    'Continuous Ink Tank Multifunction Printers',
-    'continuous-ink-tank-multifunction-printers',
-    'Ultra-low cost per print, Wi-Fi Direct, Auto Duplex',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'printer'),
-    'High-Speed Monochrome Laser Printers',
-    'high-speed-monochrome-laser-printers',
-    'Up to 40 ppm, heavy duty monthly cycle for billing',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'printer'),
-    'Color Laser & Multi-function Copiers',
-    'color-laser-multi-function-copiers',
-    'Network printing, scanning, ADF feeder, enterprise secure',
-    false,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'printer'),
-    'Barcode & Thermal Receipt Printers',
-    'barcode-thermal-receipt-printers',
-    'High-speed POS thermal receipt & label barcode printing',
-    false,
-    true
-  ),
-
--- Category 4: Biometric Machine (4 products)
-  (
-    (SELECT id FROM public.categories WHERE slug = 'biometric-machine'),
-    'AI Face Recognition Attendance System',
-    'ai-face-recognition-attendance-system',
-    'Contactless high-speed verification with mask detection',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'biometric-machine'),
-    'Optical Fingerprint Attendance Terminal',
-    'optical-fingerprint-attendance-terminal',
-    'High-precision optical sensor, USB/TCP-IP/Wi-Fi export',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'biometric-machine'),
-    'RFID Proximity Card Punching Devices',
-    'rfid-proximity-card-punching-devices',
-    'Card + PIN dual authentication, battery backup',
-    false,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'biometric-machine'),
-    'Electromagnetic Door Access Controllers',
-    'electromagnetic-door-access-controllers',
-    'Integrated with biometric terminal & emergency override',
-    false,
-    true
-  ),
-
--- Category 5: Accessories (4 products)
-  (
-    (SELECT id FROM public.categories WHERE slug = 'accessories'),
-    'High-Speed NVMe M.2 SSDs & External Drives',
-    'high-speed-nvme-m2-ssds-external-drives',
-    'Gen 4x4 speeds up to 7400MB/s, 500GB - 4TB',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'accessories'),
-    'Dual-Band Wi-Fi 6 Routers & PoE Gigabit Switches',
-    'dual-band-wifi-6-routers-poe-gigabit-switches',
-    'High gain multi-antenna, seamless mesh office coverage',
-    true,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'accessories'),
-    'Commercial & Mechanical Keyboards + Mice',
-    'commercial-mechanical-keyboards-mice',
-    'Ergonomic wired/wireless, silent keys, spill-resistant',
-    false,
-    true
-  ),
-  (
-    (SELECT id FROM public.categories WHERE slug = 'accessories'),
-    'Certified HDMI, DisplayPort & Cat6 Patch Cables',
-    'certified-hdmi-displayport-cat6-patch-cables',
-    '4K/8K shielded, heavy gold-plated connector pins',
-    false,
-    true
-  )
-ON CONFLICT (slug) DO UPDATE SET
-  category_id = EXCLUDED.category_id,
-  name = EXCLUDED.name,
-  spec_summary = EXCLUDED.spec_summary,
-  is_featured = EXCLUDED.is_featured,
-  is_active = EXCLUDED.is_active,
-  updated_at = timezone('utc'::text, now());
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Dell Latitude Business Laptop', 'dell-latitude-business-laptop', 'Intel Core i5, 16GB RAM, 512GB SSD (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Lenovo Commercial Office Laptop', 'lenovo-commercial-office-laptop', 'Ergonomic Island Keyboard with TrackPoint (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'HP EliteBook Corporate Laptop', 'hp-elitebook-corporate-laptop', 'Precision Aluminum Chassis, Multi-Port Connectivity (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'ASUS TUF High-Performance Gaming Laptop', 'asus-tuf-gaming-laptop', 'Dedicated NVIDIA GeForce GPU, High Refresh-Rate Screen (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Dell Inspiron Sleek Business Laptop', 'dell-inspiron-business-laptop', 'Narrow Border FHD Display, Ergonomic Lift Hinge (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'HP ProBook Commercial Laptop', 'hp-probook-commercial-laptop', 'Commercial Workload Chassis, Spill-Resistant Keyboard (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Acer High-Performance Laptop', 'acer-performance-laptop', 'Enhanced Thermal Dissipation, Multi-Core Processing (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Ultra-Slim Metallic Notebook', 'ultra-slim-metallic-notebook', 'Lightweight Aluminum Unibody, Thin Bezel Display (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'HP Pavilion Silver Slim Laptop', 'hp-pavilion-silver-slim-laptop', 'Full-Size Island Keyboard, Integrated Webcam & Mic (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Custom Gaming Studio Workstation Setup', 'custom-gaming-studio-workstation-setup', 'Curved Gaming Display + RGB Desktop Tower + Backlit Peripherals', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Custom Liquid-Cooled Gaming Desktop Rig', 'custom-liquid-cooled-gaming-rig', 'Tempered Glass Panoramic Chassis, Closed-Loop Liquid Cooling, ARGB Fans', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Commercial Slim All-in-One Desktop PC', 'commercial-slim-all-in-one-pc', 'Integrated 24" Anti-Glare Screen, Ergonomic Metallic Arc Stand', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'computer-laptop'), 'Enterprise Matte All-in-One Desktop Computer', 'enterprise-matte-all-in-one-pc', 'Wide-Viewing Angle Anti-Glare Screen, Internal Stereo Speakers', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'Hikvision Full HD Dome Security Camera', 'hikvision-full-hd-dome-camera', 'Indoor Ceiling Mount, Infrared Night Vision, Wide-Angle Lens', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'CP PLUS Full HD Dome Security Camera', 'cp-plus-full-hd-dome-camera', 'High-Sensitivity Sensor, IR Cut Filter, Compact Enclosure', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'Smart Outdoor Wi-Fi Bullet Security Camera', 'smart-outdoor-wifi-bullet-camera', 'Dual High-Gain Wireless Antennas, Weatherproof Wall Mount Bracket', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'Hikvision ColorVu 4K Full-Color Night Bullet Camera', 'hikvision-colorvu-4k-bullet-camera', '24/7 Full-Color Imaging, F1.0 Super Aperture, Weatherproof Enclosure', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'Multi-Channel CCTV Network Video Recorder (DVR/NVR)', 'multi-channel-cctv-dvr-nvr-recorder', '4-Channel, 8-Channel, and 16-Channel Complete IP CCTV Security Solution Packages', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'cctv'), 'CP PLUS 360° Pan-Tilt Smart Wi-Fi Camera', 'cp-plus-360-ptz-smart-camera', 'Motorized 360° Horizontal Pan, Motion Tracking, Two-Way Audio', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Epson EcoTank All-in-One Ink Tank Printer', 'epson-ecotank-ink-tank-printer', 'Integrated Front-Facing Refillable Ink Tanks, Wi-Fi Direct', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Canon PIXMA Continuous Ink Tank Multifunction Printer', 'canon-pixma-ink-tank-printer', 'High-Yield Transparent Ink Reservoirs, Borderless Photo Printing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Canon imageCLASS Monochrome Laser Printer', 'canon-imageclass-mono-laser-printer', 'High-Speed Laser Beam Printing, Quick First-Print Technology', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Brother High-Speed Monochrome Laser Printer', 'brother-mono-laser-printer', 'Compact Footprint, 250-Sheet Enclosed Paper Cassette Tray', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Compact Desktop Administrative Mono Laser Printer', 'compact-desktop-mono-laser-printer', 'Low Power Consumption, Easy Single-Cartridge Replacement', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Brother Multi-Function Color Laser Copier with ADF', 'brother-color-mfp-copier-adf', 'Automatic Document Feeder (ADF), Color Copy / Print / Scan', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Brother Commercial Heavy-Duty Color Laser Copier', 'brother-commercial-color-copier', 'Large Flatbed Scanner Platen, Heavy Monthly Workload Duty Cycle', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'HP Color LaserJet Enterprise Departmental MFP', 'hp-color-laserjet-enterprise-mfp', 'Enterprise Color Toner Cartridges, High-Resolution Color Print Quality', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'printer'), 'Thermal POS Receipt & Barcode Label Printer', 'barcode-thermal-receipt-printers', 'High-Speed POS Thermal Receipt & Barcode Label Printing (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'Hikvision MinMoe AI Face Recognition Terminal', 'hikvision-minmoe-face-terminal', 'Dual-Lens Anti-Spoofing Camera, Touchscreen Color Display', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'Hikvision Wall-Mount AI Face & Attendance Terminal', 'hikvision-wall-mount-face-terminal', 'Wall-Mount Access Bracket, Mask Detection & Voice Prompt', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'Mantra Optical Fingerprint Attendance Scanner', 'mantra-optical-fingerprint-scanner', 'Scratch-Resistant Optical Sensor Surface, USB Interface', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'eSSL RFID Card & Keypad Attendance Terminal', 'essl-rfid-card-keypad-terminal', 'Proximity Card Reader + 16-Key Tactile Numerical Keypad', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'CP PLUS Biometric RFID Card Attendance Device', 'cp-plus-rfid-attendance-device', 'High-Speed Proximity Sensor, Audible Verification Beeper', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'biometric-machine'), 'Electromagnetic Door Lock & Access Controller System', 'electromagnetic-door-access-controllers', 'Compatible with Biometric Terminals, Emergency Break-Glass (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Samsung 870 EVO 2.5-Inch SATA Solid-State Drive', 'samsung-870-evo-sata-ssd', '2.5" SATA III 6Gbps Interface, V-NAND Technology', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Seagate BarraCuda 3.5-Inch Internal Hard Drive', 'seagate-barracuda-3-5-inch-hdd', '3.5" Desktop & Surveillance SATA Hard Drive, High-Capacity Storage', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Corsair Vengeance LPX High-Performance DDR4 RAM', 'corsair-vengeance-lpx-ddr4-ram', 'Pure Aluminum Low-Profile Heat Spreader, High-Speed DDR4', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Kingston Desktop DDR Memory Module', 'kingston-desktop-ddr-ram-module', 'Standard JEDEC Compliance, 288-Pin Desktop DIMM', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'High-Speed NVMe PCIe Gen4 M.2 SSDs', 'high-speed-nvme-m2-ssds-external-drives', 'Gen 4x4 Speeds up to 7400MB/s, 500GB - 4TB (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'High-Performance Thermal Interface Compound Paste', 'high-performance-thermal-paste-compound', 'High Thermal Conductivity, Non-Electrically Conductive Formula', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Cooler Master RGB Air Cooler for Desktop CPU', 'cooler-master-rgb-cpu-cooler', 'Direct-Contact Copper Heatpipes, RGB PWM Airflow Fan', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Corsair High-Efficiency Modular ATX Power Supply (SMPS)', 'corsair-modular-atx-smps-power-supply', '80 PLUS Certified High Efficiency, Fully Modular Cable System', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'NVIDIA GeForce Dedicated Graphics Card', 'nvidia-geforce-dedicated-graphics-card', 'Ray Tracing Cores, Dedicated GDDR VRAM, Multi-Display Outputs', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'ASUS Commercial / Gaming Desktop Motherboard', 'asus-desktop-motherboard', 'Solid Power Stages, Dual M.2 Slots, PCIe 4.0 / 5.0 Ready', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Multi-Channel Regulated CCTV Power Supply Unit (SMPS)', 'multi-channel-cctv-smps-power-supply', '12V DC Output with Individual Channel Fuse Protection, Metal Casing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell Precision CAD / 3D Workstation Tower', 'dell-precision-cad-workstation-tower', 'Enterprise Expansion Slots, High-Airflow Front Honeycomb Mesh', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Lenovo ThinkCentre Commercial Desktop Tower', 'lenovo-thinkcentre-desktop-tower', 'Commercial Tool-Less Chassis, Front USB & Audio Ports', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell Small Form Factor (SFF) Workstation PC', 'dell-sff-compact-workstation', 'Compact Small Form Factor (SFF), Dual Orientation (Horizontal / Vertical)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Acer Veriton Commercial Desktop Tower', 'acer-veriton-commercial-tower', 'Expandable PCIe Bays, Multi-Display Output Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dual-Band Wi-Fi 6 Routers & PoE Gigabit Switches', 'dual-band-wifi-6-routers-poe-gigabit-switches', 'High Gain Multi-Antenna, Seamless Mesh Office Coverage (Contact us to confirm configuration)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell KM3322W Wireless Keyboard & Mouse Combo', 'dell-km3322w-wireless-combo', '2.4GHz Wireless USB Nano Receiver, Long Battery Life', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Full-Size Wireless Office Keyboard & Mouse Combo', 'wireless-office-keyboard-mouse-combo', 'Full-Size Layout with Numeric Keypad, Wireless Optical Mouse', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HP Mechanical Gaming Keyboard with Illuminated Keys', 'hp-mechanical-rgb-keyboard', 'Tactile Mechanical Switches, Multi-Mode Key Backlighting', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Asus Commercial Desktop Keyboard & Mouse Set', 'asus-desktop-keyboard-mouse-set', 'Spill-Resistant Membrane, Durable UV-Coated Keycaps', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HP 230 Slim Wireless Keyboard & Mouse Combo', 'hp-230-wireless-keyboard-combo', 'Low-Profile Chiclet Key Architecture, Ambidextrous Mouse', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Lenovo 300 Wireless Keyboard & Mouse Combo', 'lenovo-300-wireless-keyboard-combo', 'Water-Resistant Drainage Casing, Island Keycaps', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Ergonomic Full-Size Wireless Keyboard & Mouse Set', 'ergonomic-full-size-wireless-combo', 'Plug-and-Play USB Nano Receiver, Precision Optical Tracking', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Logitech MX Keys Mini Compact Wireless Keyboard', 'logitech-mx-keys-mini-keyboard', 'Spherically Dished Keys, Smart Backlighting, Bluetooth / Logi Bolt', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Logitech Full-Size Wireless Multimedia Keyboard', 'logitech-wireless-multimedia-keyboard', 'Dedicated One-Touch Media Hotkeys, 2.4GHz Wireless', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell KB216 Multimedia Wired Office Keyboard', 'dell-kb216-wired-multimedia-keyboard', 'Chiclet Keys with Volume Controls, USB Wired Interface', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Slim Chiclet Low-Profile Desktop Keyboard', 'slim-chiclet-low-profile-keyboard', 'Ultra-Thin Profile, Scissor-Switch Action Feel', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Standard Office Wired Commercial Keyboard', 'standard-office-wired-keyboard', '104-Key Standard Layout, Adjustable Tilt Legs', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HP Gaming Optical Mouse with Ergonomic Grip', 'hp-gaming-optical-mouse', 'Adjustable DPI Optical Sensor, Textured Side Finger Grips', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell MS116 USB Wired Optical Mouse', 'dell-ms116-usb-optical-mouse', '1000 DPI Optical Tracking, Symmetrical Ambidextrous Shape', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Dell WM126 Wireless Optical Mouse', 'dell-wm126-wireless-optical-mouse', 'Wireless 2.4GHz RF Connection, Integrated Nano Dongle Storage', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Lenovo Wireless Ergonomic Optical Mouse', 'lenovo-wireless-ergonomic-mouse', 'Comfort Grip Contours, Smooth Rubber Scroll Wheel', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Zebronics High-Precision Optical Wired Mouse', 'zebronics-optical-wired-mouse', 'High-Precision Sensor, Durable USB Cable Connection', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Compact Portable Wireless Optical Mouse', 'compact-portable-wireless-mouse', 'Pocket-Sized Minimal Form Factor, Energy-Saving Auto-Sleep', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Ergonomic Commercial Wired Optical Mouse', 'ergonomic-commercial-wired-mouse', 'Full Palm Resting Arch, Smooth Low-Friction Glide Skates', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Braided 4K Ultra HD High-Speed HDMI Cable', 'braided-4k-high-speed-hdmi-cable', 'Gold-Plated Connectors, Nylon Braided Shielding, 4K UHD 60Hz', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'DisplayPort 1.4 High-Refresh Monitor Cable', 'displayport-1-4-monitor-cable', 'Latching DP Connectors, 8K/4K High Refresh-Rate Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Cat6 Molded Gigabit Ethernet RJ45 Patch Cord', 'cat6-gigabit-ethernet-patch-cord', 'Molded Snagless Boots, 1000Mbps Gigabit Network Transmission', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'High-Speed SATA 6Gbps Internal Drive Cable', 'sata-6gbps-internal-drive-cable', 'Locking Metal Latch, High-Speed Serial ATA 6Gbps Data Transfer', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Heavy-Duty 15-Pin VGA Display Cable', 'heavy-duty-15-pin-vga-cable', 'Dual Ferrite Noise Choke Cores, Gold-Plated Male D-Sub Pins', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB Type-C Fast-Charging & Data Sync Cable', 'usb-type-c-fast-charging-data-cable', 'Fast Charging Support, Reversible Type-C Interface, Travel Pouch', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Desktop PC & Monitor 3-Pin AC Power Cord', 'desktop-pc-monitor-3-pin-power-cord', 'Molded 3-Pin Indian Wall Plug to IEC C13 Socket, Heavy-Gauge Wire', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CCTV 3+1 Shielded Coaxial Video Cable', 'cctv-3-plus-1-coaxial-video-cable', 'Solid Copper Video Core + 3 Power/Audio Wires, Braided Shielding', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '12V DC CCTV Camera Power Pigtail Connectors', '12v-dc-cctv-power-pigtail-connectors', 'Standard 2.1mm x 5.5mm Barrel Plugs (Male & Female Pair)', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Heavy-Duty BNC Compression Video Connectors', 'heavy-duty-bnc-compression-video-connectors', 'Gold-Plated Center Pin, Metallic Locking Collar for RG59/Coaxial', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HDMI to Micro-HDMI (Type-D) High-Speed Cable', 'hdmi-to-micro-hdmi-cable', 'Full HD / 4K Video Output, Gold-Plated Connectors, 1.5m', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Standard High-Speed HDMI Male-to-Male Cable', 'standard-male-to-male-hdmi-cable', 'Gold-Plated Connectors, 4K UHD 60Hz Support, Multi-Length Shielded', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Terabyte HD 2.0V Premium High-Speed HDTV Cable 4K', 'terabyte-hd-2-0v-premium-hdmi-cable', 'HDMI 2.0 4K@60Hz, 18Gbps, HDR, ARC, 2160p Deep Color Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'ADNet 3-Pin Laptop Power Cable (AD-001)', 'adnet-ad-001-laptop-power-cable', '3-Pin Indian Wall Plug to C5 Cloverleaf / Mickey Connector, Copper Core', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Universal 3-Pin C5 Cloverleaf Laptop Adapter Power Cord', 'laptop-power-cable-c5-cloverleaf', 'Molded 3-Pin Indian Plug, C5 IEC Connector, 250V 6A Rated', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Heavy-Duty 3-Pin Desktop PC & Monitor Power Cable (IEC C13)', 'desktop-pc-monitor-iec-c13-power-cable', 'Molded Indian 3-Pin Plug to Female IEC C13, 250V 10A Heavy-Duty', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 2.0 Type-A Male to Female Extension Cable (White)', 'usb-2-0-type-a-male-to-female-extension-cable', 'USB 2.0 High-Speed 480Mbps, Nickel/Gold-Plated Connectors, White Jacket', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 2.0 Type-A to Type-B High-Speed Printer Cable', 'usb-2-0-type-a-to-type-b-printer-cable', 'USB 2.0 480Mbps Transmission, Dual Molded Ferrite Core Noise Suppression', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 3.0 SuperSpeed Type-A Male to Female Extension Cable', 'usb-3-0-type-a-male-to-female-extension-cable', 'USB 3.0 5Gbps Transfer Rate, Blue Core Connector, Foil & Braid Shielding', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Standard 15-Pin SVGA / VGA Male-to-Male Monitor Cable', 'standard-15-pin-vga-monitor-cable-blue', '15-Pin D-Sub Male Connectors, Blue Molded Thumbscrews, 1080p Analog Video', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Heavy-Duty Shielded VGA Monitor Cable with Dual Ferrite Cores (White)', 'shielded-white-vga-cable-dual-ferrite', 'Dual Ferrite Choke Cores, Fully Shielded Coaxial Lines, White Molded Casing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Gold-Plated 15-Pin VGA Monitor Cable (Black)', 'gold-plated-15-pin-vga-cable-black', 'Corrosion-Resistant Gold-Plated Contacts, Dual Thumbscrews, 1080p FHD Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'D-Link CAT6 UTP Gigabit Network Patch Cable (2m)', 'dlink-cat6-utp-patch-cable-2m', 'CAT6 UTP 24 AWG, 1000Mbps Gigabit Transfer, 250MHz Bandwidth, 2m Length', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CAT6 RJ45 Gigabit Ethernet Patch Cable (Grey)', 'cat6-rj45-gigabit-ethernet-patch-cable-grey', 'Unshielded Twisted Pair (UTP), Molded Strain Relief RJ45 Plugs, Gigabit Rated', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB Type-A to Internal 5-Pin Terminal / Barcode Scanner Cable', 'usb-to-internal-5pin-terminal-data-cable', 'USB 2.0 Type-A Male to 5-Pin JST Connector, 1.8m Flexible Black Cable', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'AmazonBasics High-Speed HDMI Extension Cable (Male to Female)', 'amazonbasics-hdmi-male-to-female-extension-cable', 'HDMI Male to HDMI Female Extender, Gold-Plated Connectors, 4K Video Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CCTV 3+1 Shielded Coaxial Video & Power Cable Roll (White)', 'cctv-3-plus-1-coaxial-video-power-cable-roll', 'Solid Copper Coax Video Core, 3 Insulated Power Wires, High-Grade PVC Sheath', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HDMI Male to VGA Female Converter Adapter with 3.5mm Audio', 'hdmi-male-to-vga-female-adapter-with-audio', 'Input HDMI Male, Output VGA Female + 3.5mm Stereo Audio Jack, 1080p Active IC', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Compact HDMI Female to VGA Male Direct-Plug Adapter with Audio & Power', 'compact-hdmi-female-to-vga-male-adapter-converter', 'HDMI Female Input, VGA Male Output, 3.5mm Audio Port, Micro-USB 5V Power Jack', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 3.0 to HDMI 1080P External Graphic Card Video Adapter', 'usb-3-0-to-hdmi-1080p-display-adapter', 'USB 3.0 5Gbps Host Interface, 1080p FHD 60Hz HDMI Output, Metal Casing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HDMI Female to Female Coupler Gender Changer Extender Adapter', 'hdmi-female-to-female-coupler-extender', 'Dual HDMI Type-A Female Ports, Gold-Plated Contacts, Molded Grip Casing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'VGA 1 Male to 2 Female Dual Monitor Y-Splitter Video Cable', 'vga-1-male-to-2-female-y-splitter-cable', '1x VGA 15-Pin Male to 2x VGA 15-Pin Female, Integrated Ferrite Cores', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '3 RCA Male to 3 RCA Female Composite Audio/Video Extension Cable', 'rca-3-male-to-3-female-av-extension-cable', 'Yellow (Video), Red & White (Stereo Audio), Molded Strain Relief Connectors', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Mini VGA to HDMI 1080P Scaler Video Converter Box (VGA2HDMI)', 'mini-vga-to-hdmi-1080p-video-converter-box', 'VGA + 3.5mm Audio Input to HDMI 720p/1080p Output, USB 5V Powered', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Mini HDMI to AV RCA Composite Video Audio Converter Box (HDMI2AV)', 'mini-hdmi-to-av-rca-video-converter-box', 'HDMI Digital Input, 3-RCA Composite Output, PAL/NTSC Switch, USB 5V Powered', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Mini AV RCA Composite to VGA Video Converter Box (AV2VGA)', 'mini-av-rca-to-vga-video-converter-box', 'RCA Composite Video Input (CVBS + L/R), VGA Output, USB 5V Powered', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Mini AV RCA to HDMI 1080P Up Scaler Video Converter Box (AV2HDMI)', 'mini-av-rca-to-hdmi-1080p-scaler-converter-box', 'Composite RCA Audio/Video Input, HDMI 720p/1080p Output, 5V USB Powered', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'HDMI 1 Male to 2 Female Dual Port Splitter Adapter Cable (30cm)', 'hdmi-1-male-to-2-female-dual-splitter-cable', '1x HDMI Male to 2x HDMI Female, Gold-Plated Ports, 30cm Cable Length', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB Type-C 3-in-1 Multiport Hub Adapter (4K HDMI + USB 3.0 + Type-C PD)', 'usb-type-c-3-in-1-multiport-adapter-silver', '4K UHD HDMI Output, USB 3.0 5Gbps Port, USB-C 60W Power Delivery Pass-Through', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Fentico DisplayPort Male to VGA Female Active Converter Adapter', 'fentico-displayport-male-to-vga-female-adapter', 'Gold-Plated DisplayPort Male, 15-Pin VGA Female, 1080p FHD 60Hz Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB Type-C to HDMI 4K UHD Video Display Adapter (Silver Aluminum)', 'usb-type-c-to-hdmi-4k-display-adapter-silver', 'USB 3.1 Type-C Input, 4K@30Hz / 1080p@60Hz HDMI Output, Aluminum Alloy Shell', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'DisplayPort Male to HDMI Female Video Converter Adapter Cable', 'displayport-male-to-hdmi-female-adapter-cable', 'Latching DisplayPort Connector, HDMI Female Jack, 1080p FHD Audio/Video Pass', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 2.0 Full HD 1080P HDMI Video Capture Card Dongle', 'usb-2-0-hdmi-1080p-video-capture-card-dongle', 'HDMI Video Input (up to 4K), USB 2.0 1080p Recording Output, UVC/UAC Compliant', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '4-Port USB 2.0 Hub with Individual Power Switches & LED Indicators', 'usb-2-0-4-port-hub-with-switches', '4x USB 2.0 480Mbps Ports, Individual Toggle Switches, Power Status LEDs', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '2.5-Inch SATA to USB External Hard Drive / SSD Enclosure Casing (Black)', 'sata-2-5-inch-hdd-ssd-enclosure-black', 'SATA I/II/III Interface, USB 2.0/3.0 Connection, Tool-Free Slide Design', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Transparent 2.5-Inch SATA to USB 3.0 Tool-Free HDD/SSD Enclosure', 'transparent-2-5-inch-sata-usb-3-0-enclosure', 'SuperSpeed USB 3.0 5Gbps, Transparent PC Body, SATA III 6Gbps UASP Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CR2032 3V Lithium Coin Cell Motherboard CMOS Batteries (Pack of 5)', 'cr2032-3v-lithium-coin-cell-batteries-pack', '3.0V Nominal Voltage, 220mAh Capacity, Anti-Leak Lithium Technology', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Compact 4-Port USB 2.0 Hub Block Expander', 'compact-4-port-usb-hub-block-expander', '4x USB 2.0 Type-A Ports (1 Top + 3 Side), Ultra-Compact Black Block Housing', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'USB 2.0 to RS232 DB9 9-Pin Serial COM Port Adapter Cable (Translucent Blue)', 'usb-to-rs232-db9-serial-adapter-cable', 'USB Type-A Male to DB9 Male Serial Port, Gold-Plated Pins, Transparent Blue Mold', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Ranz 3-in-1 Screen & Laptop Cleaning Kit (Spray + Cloth + Brush)', 'ranz-3-in-1-screen-cleaning-kit', 'Anti-Static Liquid Cleaner Spray, Soft Microfiber Cloth, Antistatic Keyboard Brush', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Super Clean High-Tech Keyboard & Laptop Cleaning Compound Gel', 'super-clean-high-tech-cleaning-gel-pouch', '80g Biodegradable Dust-Absorbing Compound, Reusable Gel Formula', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Kizma 3-in-1 Super Cleaning Kit with 100ml Screen Spray', 'kizma-3-in-1-super-cleaning-kit', '100ml Screen & Shine Spray, Large Microfiber Towel, Ergonomic Dust Brush', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Passive HDCVI / HDTVI / AHD CCTV Video Balun Transceiver Pair', 'passive-hdcvi-tvi-ahd-cctv-video-balun-pair', 'BNC Male with Pigtail to Push-Pin Terminal, Supports AHD/CVI/TVI up to 4MP/5MP', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '802.11N 950M Wireless-N Mini USB Wi-Fi Nano Adapter', 'wireless-n-950m-mini-usb-wifi-adapter', '802.11b/g/n 2.4GHz Band, Up to 950Mbps Theoretical Throughput, USB 2.0 Nano Dongle', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Soft Microfiber Cleaning & Polishing Cloths (Multi-Color Pack)', 'microfiber-cleaning-cloths-multi-color-pack', 'Non-Abrasive Lint-Free Microfiber Fabric, Zigzag Edge Weave, Multi-Color Assortment', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Bluetooth 5.0 USB Nano Dongle Wireless Receiver Adapter', 'bluetooth-5-0-usb-nano-dongle-adapter', 'Bluetooth 5.0 + EDR, 20m Operating Range, Plug-and-Play Windows/PC Support', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CCTV BNC Male Video Connector Coaxial Pigtail Cables (Pack of 10)', 'cctv-bnc-male-pigtail-coaxial-cables-10pack', '10x BNC Male Plug with Pre-Stripped Copper Coax Leads, White Insulated Wire', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Intel Stock CPU Heatsink Cooler Fan (LGA 115x Sockets)', 'intel-stock-lga115x-cpu-cooler-fan', 'LGA 1150 / 1151 / 1155 / 1156 Compatible, Aluminum Core, 4-Pin PWM Fan Connector', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'DT830D Compact Digital Multimeter with Testing Probes', 'dt830d-digital-multimeter-with-probes', 'AC/DC Voltage, DC Current, Resistance, Continuity Buzzer, Transistor hFE Tester', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CCTV 12V DC Male Power Pigtail Connector Cables 2.1x5.5mm (Pack of 10)', 'cctv-12v-dc-male-power-pigtail-connectors-10pack', '10x 2.1mm x 5.5mm DC Barrel Male Plugs, Pre-Stripped Red/Black Wire Ends', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Thermaltake CPU Heatsink Cooler Fan (Screw Mount)', 'thermaltake-cpu-cooler-fan-lga775-115x', 'Screw-and-Spring Backplate Mounting, Aluminum Extrusion Fin Array, 12V DC Fan', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '3-in-1 RJ45 / RJ11 Modular Network Cable Crimping Tool with Stripper', 'rj45-rj11-network-cable-crimping-tool-with-stripper', 'Hardened Carbon Steel Jaws, Integrated Wire Cutter & Jacket Stripper, Ergonomic Grip', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Universal SATA 2nd HDD / SSD Optical Drive Bay Caddy (9.5mm / 12.7mm)', 'universal-sata-2nd-hdd-caddy', 'SATA to SATA Interface, Fits 2.5" SSD/HDD, Complete with Screws & Screwdriver', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '9V 1A DC Regulated Power Supply Adapter (Indian 2-Pin Plug)', 'dc-power-adapter-9v-1a-barrel-jack', 'Input 100-240V AC, Output 9V DC 1A Regulated, 5.5mm Barrel Connector', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '12V 2A DC Regulated Power Supply Adapter (Indian 2-Pin Plug)', 'dc-power-adapter-12v-2a-barrel-jack', 'Input 100-240V AC, Output 12V DC 2A Regulated (24W), 5.5mm Barrel Connector', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Extended Gaming Mouse Pad & Keyboard Desk Mat (Black with Blue Border)', 'extended-gaming-mouse-pad-desk-mat', 'Smooth Micro-Weave Fabric Surface, Anti-Fray Stitched Blue Border, Non-Slip Base', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Scenic Nature Printed Optical Mousepad', 'scenic-nature-printed-optical-mousepad', 'Vibrant High-Resolution Fabric Print, Non-Slip Rubber Base, Standard Desktop Size', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Logitech Retro Logo Non-Slip Gaming Mousepad', 'logitech-retro-logo-gaming-mousepad', 'Textured Fabric Glide Surface, Natural Rubber Anti-Skid Base, Classic Logo Graphic', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Micro Wolf Hunter Precision Gaming Mouse Pad (Model L-16)', 'micro-wolf-hunter-l-16-gaming-mouse-pad', 'Precision Speed-Type Gaming Surface, Anti-Fray Stitched Edges, Retail Bagged', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'ADNet Gaming Mouse Pad (Model AD-MP-02)', 'adnet-ad-mp-02-gaming-mouse-pad', 'Avengers Superhero Graphic Print, Silk-Gliding Surface, Anti-Slip Base', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Terabyte Kubix E-02B 2.0 Multimedia USB-Powered Speakers', 'terabyte-kubix-e-02b-multimedia-speakers', '2.0 Channel Stereo Sound, USB 5V Powered + 3.5mm Audio Jack, Black Cube Enclosure', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Terabyte Eliptic TB-015 2.0 Multimedia USB-Powered Speakers', 'terabyte-eliptic-tb-015-multimedia-speakers', 'Oval Acoustic Enclosure, Red Accent Cones, USB Powered with 3.5mm AUX Audio', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Terabyte Clarion TB-008 Mini Digital Portable Stereo Speakers', 'terabyte-clarion-tb-008-mini-digital-speakers', 'Spherical Red Orb Enclosure, USB 5V Powered + 3.5mm Stereo Audio Plug', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'ADNet AD-201 1000 DPI Optical Wired USB Mouse', 'adnet-ad-201-optical-wired-mouse', '1000 DPI Optical Sensor, 3-Button with Scroll Wheel, USB 2.0 Plug-and-Play', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Adjustable Ergonomic Aluminum Laptop Stand (Foldable Riser)', 'adjustable-ergonomic-aluminum-laptop-stand', 'Solid Anodized Aluminum Alloy, 6-Level Height Adjustment, Anti-Slip Silicone Pads', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Laptop Cooling Pad with Blue LED Silent Fan (Metal Mesh)', 'laptop-cooling-pad-with-blue-led-fan', 'Large High-Airflow Silent Fan, Blue LED Illumination, Full Aerodynamic Metal Mesh', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), '4-Channel 12V 1A/Channel CCTV Camera Power Supply SMPS Box', 'cctv-4-channel-12v-1a-smps-power-supply', 'Input: AC 150-290V 50/60Hz, Output: DC 12V 1A per channel (4-Channels), Terminal Screws', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'CROTOMAX Wall Mount DVR & Network Server Rack Cabinet (Toughened Glass Door)', 'crotomax-wall-mount-dvr-rack-cabinet', 'Heavy-Duty Cold Rolled Steel, Lockable Glass Front Door, Side Ventilation Louvers', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Hawk Vision Stainless Steel Electronic Door Rim Lock (Electric Strike)', 'hawk-vision-stainless-steel-electronic-door-lock', 'High-Grade Stainless Steel Casing, 12V DC Electric Release, Dual Brass Cylinders', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'DVI-D 24+1 Male to HDMI Female Gold-Plated Bi-Directional Adapter', 'dvi-d-to-hdmi-bi-directional-video-adapter', 'DVI-D Dual Link 24+1 Male to HDMI Female, Gold-Plated Contacts, Dual Locking Screws', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Adjustable Swivel & Tilt LCD/LED Monitor & TV Wall Mount Bracket (14"–27")', 'swivel-tilt-monitor-tv-wall-mount-bracket', 'Heavy-Gauge Cold Steel, 180° Swivel & 15° Tilt, Supports Screens up to 27 Inches', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Fixed LCD/LED Monitor & TV Wall Mount Bracket (14"–42")', 'compact-fixed-tv-wall-mount-bracket-14-42', 'Heavy-Gauge Cold Steel Plate, Max VESA 200x200mm, Fits 14"–42" Displays', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Heavy-Duty Fixed LCD/LED TV Wall Mount Bracket (26"–55")', 'heavy-duty-fixed-tv-wall-mount-bracket', 'Heavy-Duty Reinforced Steel Plate, Max VESA 400x400mm, Fits 26"–55" Displays', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'D-Link Cat6 RJ45 Modular Network Connector Plugs (Box of 100)', 'dlink-cat6-rj45-modular-connectors-box', 'Cat6 8P8C Modular Plugs, 50-Micron Gold-Plated Contacts, Box of 100 Pieces', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Flipkart SmartBuy Electric Fan Room Heater (1000W / 2000W)', 'flipkart-smartbuy-electric-fan-room-heater', 'Dual Heat Settings (1000W/2000W), Adjustable Thermostat Knob, Built-In Overheat Cutoff', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Flexible Silicone USB LED Portable Light Lamp (Pack of 2: Blue & Green)', 'flexible-usb-led-portable-reading-lamp-2pack', 'Gooseneck Flexible Silicone Body, 1.2W Energy-Saving LED, Standard USB 5V Plug', false, true),
+  ((SELECT id FROM public.categories WHERE slug = 'accessories'), 'Grey Heather Water-Resistant Laptop Backpack (15.6-Inch)', 'water-resistant-laptop-backpack-15-6-inch-grey', 'Fits up to 15.6" Laptops, Water-Repellent Heather Fabric, Padded Shoulder Straps', false, true)
+ON CONFLICT (slug) DO NOTHING;

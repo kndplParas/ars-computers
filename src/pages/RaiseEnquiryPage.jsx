@@ -2,7 +2,6 @@ import { useEffect, useMemo } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import SiteHeader from '../components/SiteHeader'
 import SiteFooter from '../components/SiteFooter'
-import WhatsAppButton from '../components/WhatsAppButton'
 import CustomerServiceRequestForm from '../components/CustomerServiceRequestForm'
 import { SERVICE_CATEGORIES } from '../data/mockServiceRequests'
 import '../App.css'
@@ -23,7 +22,7 @@ export default function RaiseEnquiryPage() {
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' })
-    document.title = 'Raise a Service Enquiry | ARS Computers Bareilly'
+    document.title = 'Raise a Service Enquiry | ARS Computers Rudrapur'
   }, [])
 
   return (
@@ -123,7 +122,6 @@ export default function RaiseEnquiryPage() {
       </main>
 
       <SiteFooter />
-      <WhatsAppButton />
     </div>
   )
 }

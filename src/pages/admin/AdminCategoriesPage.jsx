@@ -39,7 +39,15 @@ export default function AdminCategoriesPage() {
   const { adminUser } = useAdminAuth()
   const isSuperadmin = adminUser?.role === 'superadmin'
 
-  const { categories, setCategories, products, loadAdminCategories } = useAdminData()
+  const {
+    categories,
+    products,
+    isLiveDatabase,
+    loadAdminCategories,
+    addCategory,
+    updateCategory,
+    toggleCategoryActive
+  } = useAdminData()
 
   useEffect(() => {
     if (loadAdminCategories) {
@@ -71,6 +79,7 @@ export default function AdminCategoriesPage() {
 
   // Deactivate Confirmation Modal State
   const [deactivateTarget, setDeactivateTarget] = useState(null)
+  const [isSaving, setIsSaving] = useState(false)
 
   const showNotification = (text, type = 'success') => {
     setNotification({ text, type })
@@ -250,8 +259,9 @@ export default function AdminCategoriesPage() {
     return Object.keys(errors).length === 0
   }
 
-  const handleSaveCategory = (e) => {
+  const handleSaveCategory = async (e) => {
     e.preventDefault()
+    if (isReadOnlyView || isSaving) return
 
     if (!isSuperadmin) {
       showNotification('Access denied: Modifying categories requires superadministrator privileges.', 'warning')
@@ -263,46 +273,51 @@ export default function AdminCategoriesPage() {
 
     const normalizedSlug = formData.slug.trim().toLowerCase()
     const trimmedTitle = formData.title.trim()
+    const saveSuffix = isLiveDatabase ? '(saved in Supabase)' : '(saved in this browser)'
 
-    if (editingCategory) {
-      // Edit existing
-      setCategories((prev) =>
-        prev.map((c) => {
-          if (c.id === editingCategory.id) {
-            return {
-              ...c,
-              title: trimmedTitle,
-              shortTitle: trimmedTitle,
-              slug: normalizedSlug,
-              tagline: formData.tagline.trim(),
-              description: formData.description.trim(),
-              icon: formData.icon.trim() || '📁',
-              is_active: formData.is_active
-            }
-          }
-          return c
-        })
-      )
-      showNotification(`Category "${trimmedTitle}" updated (saved in this browser).`)
-    } else {
-      // Add new category
-      const newCategory = {
-        id: normalizedSlug || generateUniqueId(),
-        slug: normalizedSlug,
-        title: trimmedTitle,
-        shortTitle: trimmedTitle,
-        tagline: formData.tagline.trim(),
-        description: formData.description.trim(),
-        icon: formData.icon.trim() || '📁',
-        badge: 'Custom',
-        is_active: formData.is_active,
-        products: []
+    setIsSaving(true)
+    try {
+      if (editingCategory) {
+        const updates = {
+          title: trimmedTitle,
+          short_title: trimmedTitle,
+          slug: normalizedSlug,
+          tagline: formData.tagline.trim(),
+          description: formData.description.trim(),
+          icon: formData.icon.trim() || '📁',
+          is_active: formData.is_active
+        }
+        if (!isLiveDatabase) {
+          updates.shortTitle = trimmedTitle
+        }
+        await updateCategory(editingCategory.id, updates)
+        showNotification(`Category "${trimmedTitle}" updated ${saveSuffix}.`)
+      } else {
+        const newCategory = {
+          slug: normalizedSlug,
+          title: trimmedTitle,
+          short_title: trimmedTitle,
+          tagline: formData.tagline.trim(),
+          description: formData.description.trim(),
+          icon: formData.icon.trim() || '📁',
+          badge: 'Custom',
+          is_active: formData.is_active
+        }
+        if (!isLiveDatabase) {
+          newCategory.id = normalizedSlug || generateUniqueId()
+          newCategory.shortTitle = trimmedTitle
+          newCategory.products = []
+        }
+        await addCategory(newCategory)
+        showNotification(`Category "${trimmedTitle}" added ${saveSuffix}.`)
       }
-      setCategories((prev) => [newCategory, ...prev])
-      showNotification(`Category "${trimmedTitle}" added (saved in this browser).`)
-    }
 
-    handleCloseModal()
+      handleCloseModal()
+    } catch (err) {
+      showNotification(err?.message || 'Failed to save category.', 'warning')
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   // --- Soft Deactivate / Reactivate ---
@@ -318,41 +333,44 @@ export default function AdminCategoriesPage() {
     setDeactivateTarget(null)
   }
 
-  const handleConfirmDeactivate = () => {
+  const handleConfirmDeactivate = async () => {
     if (!isSuperadmin) {
       showNotification('Access denied: Category deactivation requires superadministrator privileges.', 'warning')
       handleCloseDeactivateModal()
       return
     }
-    if (!deactivateTarget) return
+    if (!deactivateTarget || isSaving) return
 
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.id === deactivateTarget.id) {
-          return { ...c, is_active: false }
-        }
-        return c
-      })
-    )
-
-    showNotification(`Category "${deactivateTarget.title}" soft-deactivated (saved in this browser).`)
-    handleCloseDeactivateModal()
+    setIsSaving(true)
+    try {
+      await toggleCategoryActive(deactivateTarget.id)
+      const saveSuffix = isLiveDatabase ? '(saved in Supabase)' : '(saved in this browser)'
+      showNotification(`Category "${deactivateTarget.title}" soft-deactivated ${saveSuffix}.`)
+      handleCloseDeactivateModal()
+    } catch (err) {
+      showNotification(err?.message || 'Failed to deactivate category.', 'warning')
+    } finally {
+      setIsSaving(false)
+    }
   }
 
-  const handleReactivate = (category) => {
+  const handleReactivate = async (category) => {
     if (!isSuperadmin) {
       showNotification('Access denied: Category reactivation requires superadministrator privileges.', 'warning')
       return
     }
-    setCategories((prev) =>
-      prev.map((c) => {
-        if (c.id === category.id) {
-          return { ...c, is_active: true }
-        }
-        return c
-      })
-    )
-    showNotification(`Category "${category.title}" reactivated (saved in this browser).`)
+    if (isSaving) return
+
+    setIsSaving(true)
+    try {
+      await toggleCategoryActive(category.id)
+      const saveSuffix = isLiveDatabase ? '(saved in Supabase)' : '(saved in this browser)'
+      showNotification(`Category "${category.title}" reactivated ${saveSuffix}.`)
+    } catch (err) {
+      showNotification(err?.message || 'Failed to reactivate category.', 'warning')
+    } finally {
+      setIsSaving(false)
+    }
   }
 
   return (

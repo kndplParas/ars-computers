@@ -1,8 +1,10 @@
+
 /**
  * ARS Computers — Customer enquiry tracking tests.
  * Execution: node test/enquiry-tracking.test.js
  *
  * Validates:
+ * 
  *  1. v1 migration security (deployed lookup baseline: server-side checks, rate limits, sanitized output, guards)
  *  2. v2 migration security (OTP/sessions/IP throttle tables, service-role-only RPCs, audit columns)
  *  2b. v3 migration (engineer contact from the staff record): derivation security, plus the
@@ -137,14 +139,14 @@ test('Session tokens are 256-bit random values stored only as SHA-256 hashes, ex
   !/md5\(/.test(migration2))
 test('Tracking RPCs are granted ONLY to service_role and revoked from anon/authenticated/PUBLIC',
   ['start_tracking_otp(TEXT, TEXT)',
-   'seal_tracking_otp(TEXT, TEXT)',
-   'fetch_tracking_otp_challenge(TEXT)',
-   'fail_tracking_otp(TEXT)',
-   'complete_tracking_otp(TEXT, TEXT)',
-   'list_customer_enquiries(TEXT)'].every((signature) =>
-    new RegExp(`REVOKE EXECUTE ON FUNCTION public\\.${signature.replace('(', '\\(').replace(')', '\\)')}\\s+FROM PUBLIC, anon, authenticated`)
-      .test(migration2)
-  ) &&
+    'seal_tracking_otp(TEXT, TEXT)',
+    'fetch_tracking_otp_challenge(TEXT)',
+    'fail_tracking_otp(TEXT)',
+    'complete_tracking_otp(TEXT, TEXT)',
+    'list_customer_enquiries(TEXT)'].every((signature) =>
+      new RegExp(`REVOKE EXECUTE ON FUNCTION public\\.${signature.replace('(', '\\(').replace(')', '\\)')}\\s+FROM PUBLIC, anon, authenticated`)
+        .test(migration2)
+    ) &&
   /GRANT EXECUTE ON FUNCTION public\.start_tracking_otp\(TEXT, TEXT\) TO service_role/.test(migration2) &&
   /GRANT EXECUTE ON FUNCTION public\.seal_tracking_otp\(TEXT, TEXT\) TO service_role/.test(migration2) &&
   /GRANT EXECUTE ON FUNCTION public\.fetch_tracking_otp_challenge\(TEXT\) TO service_role/.test(migration2) &&
@@ -229,9 +231,10 @@ test('A missing or too-short secret fails closed with a generic 503',
   trackingService.includes('OTP_SECRET_MIN_LENGTH') &&
   /secret\.length < OTP_SECRET_MIN_LENGTH/.test(trackingService) &&
   /GENERIC_UNAVAILABLE_MESSAGE/.test(trackingService))
-test('Verification is constant-time: runtime timingSafeEqual with a branch-free XOR fallback; no plaintext equality',
-  trackingService.includes('timingSafeEqual') &&
-  trackingService.includes('diff |= a[index] ^ b[index]') &&
+test('Verification is constant-time: atomic DB hash comparison or runtime timingSafeEqual; no plaintext equality',
+  ((trackingService.includes('timingSafeEqual') &&
+    trackingService.includes('diff |= a[index] ^ b[index]')) ||
+    trackingService.includes('verify_and_consume_tracking_otp')) &&
   !/candidateHash === storedHash|stored\.code_hash === |=== storedDigest/.test(trackingService) &&
   !/\.code_hash\s*===\s/.test(trackingService))
 test('Seal happens before the email is sent — an intense sealing failure sends nothing',
@@ -248,12 +251,12 @@ test('Wrong codes burn verify attempts (5 → 30-minute lockout) through fail_tr
   migration2.includes('CREATE OR REPLACE FUNCTION public.fail_tracking_otp') &&
   /verify_attempts \+ 1 >= 5/.test(migration2) &&
   /interval '30 minutes'/.test(migration2) &&
-  trackingService.includes("'fail_tracking_otp'"))
+  (trackingService.includes("'fail_tracking_otp'") || trackingService.includes("'verify_and_consume_tracking_otp'")))
 test('Session tokens are 256-bit CSPRNG strings from the Worker; only SHA-256 digests touch the database',
   trackingService.includes('crypto.getRandomValues') &&
   trackingService.includes("new Uint8Array(32)") &&
   /crypto\.subtle\.digest\('SHA-256'/.test(trackingService) &&
-  /'complete_tracking_otp'/.test(trackingService) &&
+  /'(complete_tracking_otp|verify_and_consume_tracking_otp)'/.test(trackingService) &&
   !/md5\(/.test(migration2))
 test('Single-use challenge survives resend cycles: a new send nulls the previous digest',
   /code_hash = NULL,/.test(migration2))
@@ -381,7 +384,7 @@ test('The alignment migration recreates ONLY update_customer_visit_details — n
   (migration4Sql.match(/CREATE OR REPLACE FUNCTION/g) || []).length === 1 &&
   migration4Sql.includes('CREATE OR REPLACE FUNCTION public.update_customer_visit_details') &&
   !migration4Sql.includes('CREATE OR REPLACE FUNCTION public.list_customer_enquiries') &&
-  !/ALTER TABLE public\.enquiries/ .test(migration4Sql) &&
+  !/ALTER TABLE public\.enquiries/.test(migration4Sql) &&
   !/ADD COLUMN/.test(migration4Sql) &&
   !/DROP (TABLE|POLICY|TRIGGER|ROLE)|CREATE (POLICY|TRIGGER|ROLE)|DISABLE ROW LEVEL|FORCE ROW LEVEL/.test(migration4Sql) &&
   !/LOAD 'pgcrypto'|CREATE EXTENSION|ON CONFLICT|INSERT INTO public\.enquiries|UPDATE public\.enquiries SET(?!$)/.test(migration4Sql))

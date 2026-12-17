@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import {
   fetchProductBySlug,
@@ -43,9 +43,9 @@ export default function ProductDetailsPage() {
   const navigate = useNavigate()
 
   // Synchronous instant initialization from cache or verified static catalog
-  const initialData = getInstantProductBySlug(slug)
+  const initialData = useMemo(() => getInstantProductBySlug(slug), [slug])
 
-  const [product, setProduct] = useState(() => initialData?.product || null)
+  const [baseProduct, setBaseProduct] = useState(() => initialData?.product || null)
   const [category, setCategory] = useState(() => initialData?.category || null)
   const [relatedProducts, setRelatedProducts] = useState([])
   const [isLoading, setIsLoading] = useState(() => !initialData?.product)
@@ -62,7 +62,6 @@ export default function ProductDetailsPage() {
     }
     return 0
   })
-  const [prevSlug, setPrevSlug] = useState(slug)
   const [isOpenZoomModal, setIsOpenZoomModal] = useState(false)
   const [modalZoom, setModalZoom] = useState(1)
   const [activeTab, setActiveTab] = useState('specs')
@@ -72,8 +71,7 @@ export default function ProductDetailsPage() {
   const { selected, isSelected, toggle, clear, isFull, maxSelection } = useProductSelection()
 
   // Reset gallery and variant selection when navigating to a new product
-  if (prevSlug !== slug) {
-    setPrevSlug(slug)
+  useEffect(() => {
     const defaultVarId = initialData?.product?.defaultVariantId
     let initialImgIdx = 0
     if (defaultVarId && Array.isArray(initialData?.product?.variants)) {
@@ -85,21 +83,28 @@ export default function ProductDetailsPage() {
     setActiveTab('specs')
     setIsOpenZoomModal(false)
     setModalZoom(1)
-  }
+  }, [slug, initialData])
 
   // Synchronize variant when product data changes or receives defaultVariantId
   useEffect(() => {
-    if (product?.variants && product.variants.length > 0) {
-      const targetVarId = product.defaultVariantId || selectedVariantId || product.variants[0].id
-      setSelectedVariantId(targetVarId)
-      const targetVar = product.variants.find((v) => v.id === targetVarId) || product.variants[0]
-      if (typeof targetVar?.imageIndex === 'number' && product?.images?.[targetVar.imageIndex]) {
-        setActiveImageIndex(targetVar.imageIndex)
-      }
+    if (baseProduct?.variants && baseProduct.variants.length > 0) {
+      setSelectedVariantId((prevVarId) => {
+        const hasValidPrev = prevVarId && baseProduct.variants.some((v) => v.id === prevVarId)
+        const targetVarId = hasValidPrev
+          ? prevVarId
+          : (baseProduct.defaultVariantId || baseProduct.variants[0].id)
+        if (!hasValidPrev) {
+          const targetVar = baseProduct.variants.find((v) => v.id === targetVarId) || baseProduct.variants[0]
+          if (typeof targetVar?.imageIndex === 'number' && baseProduct?.images?.[targetVar.imageIndex]) {
+            setActiveImageIndex(targetVar.imageIndex)
+          }
+        }
+        return targetVarId
+      })
     } else {
       setSelectedVariantId(null)
     }
-  }, [product?.slug, product?.defaultVariantId, product?.variants])
+  }, [baseProduct?.slug, baseProduct?.defaultVariantId, baseProduct?.variants, baseProduct?.images])
 
   // Lock body scroll when zoom modal is open
   useEffect(() => {
@@ -113,52 +118,59 @@ export default function ProductDetailsPage() {
     }
   }, [isOpenZoomModal])
 
+  const activeVariant =
+    baseProduct?.variants?.find((v) => v.id === selectedVariantId) ||
+    baseProduct?.variants?.[0] ||
+    null
+
+  const handleSelectVariant = (variant) => {
+    setSelectedVariantId(variant.id)
+    if (typeof variant.imageIndex === 'number' && baseProduct?.images?.[variant.imageIndex]) {
+      setActiveImageIndex(variant.imageIndex)
+    } else if (variant.image && Array.isArray(baseProduct?.images)) {
+      const idx = baseProduct.images.findIndex((img) => img === variant.image)
+      if (idx !== -1) setActiveImageIndex(idx)
+    }
+  }
+
+  const currentSpec = activeVariant?.spec || baseProduct?.spec
+  const product = useMemo(() => {
+    if (!baseProduct) return null
+    if (!activeVariant) return baseProduct
+    return {
+      ...baseProduct,
+      selectedVariant: activeVariant,
+      currentSpec
+    }
+  }, [baseProduct, activeVariant, currentSpec])
+
+  const imageCount = baseProduct?.images?.length || 0
+
+  const handlePrevImage = useCallback(() => {
+    if (imageCount <= 1) return
+    setActiveImageIndex((prev) => (prev > 0 ? prev - 1 : imageCount - 1))
+  }, [imageCount])
+
+  const handleNextImage = useCallback(() => {
+    if (imageCount <= 1) return
+    setActiveImageIndex((prev) => (prev < imageCount - 1 ? prev + 1 : 0))
+  }, [imageCount])
+
   // Keyboard navigation for image gallery and ESC for modal
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape' && isOpenZoomModal) {
         setIsOpenZoomModal(false)
         setModalZoom(1)
-      } else if (e.key === 'ArrowLeft' && product?.images?.length > 1) {
+      } else if (e.key === 'ArrowLeft' && imageCount > 1) {
         handlePrevImage()
-      } else if (e.key === 'ArrowRight' && product?.images?.length > 1) {
+      } else if (e.key === 'ArrowRight' && imageCount > 1) {
         handleNextImage()
       }
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [isOpenZoomModal, product?.images?.length])
-
-  const activeVariant =
-    product?.variants?.find((v) => v.id === selectedVariantId) ||
-    product?.variants?.[0] ||
-    null
-
-  const handleSelectVariant = (variant) => {
-    setSelectedVariantId(variant.id)
-    if (typeof variant.imageIndex === 'number' && product?.images?.[variant.imageIndex]) {
-      setActiveImageIndex(variant.imageIndex)
-    } else if (variant.image && Array.isArray(product?.images)) {
-      const idx = product.images.findIndex((img) => img === variant.image)
-      if (idx !== -1) setActiveImageIndex(idx)
-    }
-  }
-
-  const currentSpec = activeVariant?.spec || product?.spec
-  if (product && activeVariant) {
-    product.selectedVariant = activeVariant
-    product.currentSpec = currentSpec
-  }
-
-  const handlePrevImage = () => {
-    if (!product?.images || product.images.length <= 1) return
-    setActiveImageIndex((prev) => (prev > 0 ? prev - 1 : product.images.length - 1))
-  }
-
-  const handleNextImage = () => {
-    if (!product?.images || product.images.length <= 1) return
-    setActiveImageIndex((prev) => (prev < product.images.length - 1 ? prev + 1 : 0))
-  }
+  }, [isOpenZoomModal, imageCount, handlePrevImage, handleNextImage])
 
   const handleTouchStart = (e) => {
     if (e.touches && e.touches.length > 0) {
@@ -190,7 +202,7 @@ export default function ProductDetailsPage() {
       const result = await fetchProductBySlug(slug, { forceRefresh: true })
 
       if (result.product) {
-        setProduct(result.product)
+        setBaseProduct(result.product)
         setCategory(result.category)
         setError(null)
 
@@ -206,7 +218,7 @@ export default function ProductDetailsPage() {
       } else {
         const instantFallback = getInstantProductBySlug(slug)
         if (instantFallback?.product) {
-          setProduct(instantFallback.product)
+          setBaseProduct(instantFallback.product)
           setCategory(instantFallback.category)
           setError(null)
         } else {
@@ -232,7 +244,7 @@ export default function ProductDetailsPage() {
       .then((result) => {
         if (!isMounted) return
         if (result.product) {
-          setProduct(result.product)
+          setBaseProduct(result.product)
           setCategory(result.category)
           setError(null)
 

@@ -147,13 +147,7 @@ export default function SearchResultsPage() {
                     className="category-product-card"
                     onClick={() => navigate(`/products/${item.slug}`)}
                   >
-                    <div
-                      className="product-card-visual"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        navigate(`/products/${item.slug}`)
-                      }}
-                    >
+                    <div className="product-card-visual">
                       {item.images && item.images.length > 0 && item.images[0] ? (
                         <img
                           src={item.images[0]}

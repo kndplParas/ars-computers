@@ -242,7 +242,7 @@ test('6. Route, navigation, A5 print layout, actual ARS stamp, and no-Received-B
   assert.match(appCssSource, /margin:\s*10mm;/)
   assert.match(appCssSource, /@top-left\s*\{\s*content:\s*none;\s*\}/)
   assert.match(appCssSource, /@bottom-right\s*\{\s*content:\s*none;\s*\}/)
-  assert.match(appCssSource, /zoom:\s*var\(--ars-challan-scale,\s*1\)\s*!important;/)
+  assert.match(appCssSource, /transform:\s*scale\(var\(--ars-challan-scale,\s*1\)\)\s*!important;/)
   assert.match(appCssSource, /\.ars-a5-print-sheet--challan/)
   assert.match(appCssSource, /width:\s*34mm !important;/)
   assert.match(appCssSource, /height:\s*34mm !important;/)

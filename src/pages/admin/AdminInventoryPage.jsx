@@ -48,7 +48,7 @@ export default function AdminInventoryPage() {
   const isInventoryStaff = adminUser?.role === 'inventory_staff'
   const canUpdateStock = isSuperadmin || isInventoryStaff
 
-  const { products, setProducts, categories, updateProductStock, loadAdminCatalog } = useAdminData()
+  const { products, setProducts, categories, updateProductStock, loadAdminCatalog, isLiveDatabase } = useAdminData()
 
   useEffect(() => {
     if (loadAdminCatalog) {
@@ -306,9 +306,11 @@ export default function AdminInventoryPage() {
           <div>
             <div className="admin-page-title-wrap">
               <h1 className="admin-view-title">Inventory Management</h1>
-              <span className="demo-badge-pill" title="Local mock state only">
-                Demo UI
-              </span>
+              {!isLiveDatabase && (
+                <span className="demo-badge-pill" title="Local mock state only">
+                  Demo UI
+                </span>
+              )}
               {!canUpdateStock && (
                 <span
                   style={{
@@ -469,9 +471,11 @@ export default function AdminInventoryPage() {
             Showing <strong>{filteredProducts.length}</strong> of <strong>{products.length}</strong> inventory records
             {hasActiveFilters && <span className="filtered-indicator"> (Filtered)</span>}
           </div>
-          <div className="demo-notice-tag">
-            <span>ℹ️ Demo Mode — Changes saved in this browser only</span>
-          </div>
+          {!isLiveDatabase && (
+            <div className="demo-notice-tag">
+              <span>ℹ️ Demo Mode — Changes saved in this browser only</span>
+            </div>
+          )}
         </div>
 
         {/* 3. Desktop Inventory Data Table (contained horizontal scrolling) */}
@@ -515,7 +519,7 @@ export default function AdminInventoryPage() {
               ) : (
                 filteredProducts.map((p, index) => {
                   const isLow =
-                    p.is_active &&
+                    p.is_active !== false &&
                     p.availability_status !== 'discontinued' &&
                     Number(p.stock_quantity) <= Number(p.min_stock_alert)
                   const isZero = Number(p.stock_quantity) === 0
@@ -654,7 +658,7 @@ export default function AdminInventoryPage() {
           ) : (
             filteredProducts.map((p) => {
               const isLow =
-                p.is_active &&
+                p.is_active !== false &&
                 p.availability_status !== 'discontinued' &&
                 Number(p.stock_quantity) <= Number(p.min_stock_alert)
               const isZero = Number(p.stock_quantity) === 0

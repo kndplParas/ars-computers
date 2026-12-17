@@ -486,13 +486,13 @@ describe('Tracking OTP Email Recipient Validation & Resend Integration', () => {
         const req = createRequest({ contact: '+919876543210' })
         const res = await handleTrackingOtpRequest(req, BASE_ENV)
 
-        assert.equal(res.status, 503, 'Unrelated 422 must surface generic 503')
+        assert.equal(res.status, 200, 'Unrelated 422 must return generic 200 to prevent enumeration')
         const body = await res.json()
-        assert.equal(body.success, false)
-        assert.equal(body.error, 'Verification failed. Please try again or contact ARS Computers for help.')
+        assert.equal(body.success, true)
+        assert.match(body.message, /If a matching enquiry is registered/)
 
         assert.ok(errorLogged)
-        assert.match(errorLogged, /\[tracking-otp\] OTP request failed:/)
+        assert.match(errorLogged, /\[tracking-otp\] Email delivery failed:/)
         assert.match(errorLogged, /HTTP 422/)
       } finally {
         globalThis.fetch = originalFetch
@@ -606,10 +606,10 @@ describe('Tracking OTP Email Recipient Validation & Resend Integration', () => {
         const req = createRequest({ contact: '+919876543210' })
         const res = await handleTrackingOtpRequest(req, BASE_ENV)
 
-        assert.equal(res.status, 503)
+        assert.equal(res.status, 200)
         const body = await res.json()
-        assert.equal(body.success, false)
-        assert.equal(body.error, 'Verification failed. Please try again or contact ARS Computers for help.')
+        assert.equal(body.success, true)
+        assert.match(body.message, /If a matching enquiry is registered/)
 
         assert.ok(errorLogged)
         assert.match(errorLogged, /HTTP 400/)
@@ -716,13 +716,13 @@ describe('Tracking OTP Email Recipient Validation & Resend Integration', () => {
         const req = createRequest({ contact: '+919876543210' })
         const res = await handleTrackingOtpRequest(req, BASE_ENV)
 
-        assert.equal(res.status, 503, 'Must surface generic 503 on provider outage')
+        assert.equal(res.status, 200, 'Must return generic 200 on provider outage to prevent enumeration')
         const body = await res.json()
-        assert.equal(body.success, false)
-        assert.equal(body.error, 'Verification failed. Please try again or contact ARS Computers for help.')
+        assert.equal(body.success, true)
+        assert.match(body.message, /If a matching enquiry is registered/)
 
         assert.ok(errorLogged)
-        assert.match(errorLogged, /\[tracking-otp\] OTP request failed:/)
+        assert.match(errorLogged, /\[tracking-otp\] Email delivery failed:/)
         assert.match(errorLogged, /HTTP 503/)
       } finally {
         globalThis.fetch = originalFetch
@@ -772,10 +772,10 @@ describe('Tracking OTP Email Recipient Validation & Resend Integration', () => {
         const req = createRequest({ contact: '+919876543210' })
         const res = await handleTrackingOtpRequest(req, BASE_ENV)
 
-        assert.equal(res.status, 503)
+        assert.equal(res.status, 200)
         const body = await res.json()
-        assert.equal(body.success, false)
-        assert.equal(body.error, 'Verification failed. Please try again or contact ARS Computers for help.')
+        assert.equal(body.success, true)
+        assert.match(body.message, /If a matching enquiry is registered/)
 
         assert.ok(errorLogged)
         assert.match(errorLogged, /HTTP 401/)

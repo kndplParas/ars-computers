@@ -942,6 +942,7 @@ export function AdminDataProvider({ children }) {
   const staff = isLiveDatabase ? liveStaff : demoStaff
   const serviceRequests = isLiveDatabase ? liveServiceRequests : demoServiceRequests
   const orders = isLiveDatabase ? liveOrders : demoOrders
+  const regularCustomers = isLiveDatabase ? liveCustomers : demoCustomers
 
   const followupBadgeStatus = useMemo(() => {
     if (!canViewPaymentFollowups(adminUser?.role)) {
@@ -3943,7 +3944,7 @@ export function AdminDataProvider({ children }) {
     }) => {
       const role = (adminUser?.role || '').toLowerCase()
       const isSuperadmin = role === 'superadmin'
-      const CAN_EDIT_ORDER_ROLES = ['superadmin', 'hr', 'account', 'accountant', 'technical']
+      const CAN_EDIT_ORDER_ROLES = ['superadmin', 'hr', 'account', 'technical']
       if (!CAN_EDIT_ORDER_ROLES.includes(role)) {
         throw new Error('Access denied: Order editing is restricted to HR, Accountant, and Technical roles.')
       }
@@ -5643,6 +5644,7 @@ export function AdminDataProvider({ children }) {
     staff,
     serviceRequests,
     orders,
+    regularCustomers,
     smartMetrics: metrics?.smartMetrics || null,
     isDatasetTruncated: metrics?.smartMetrics?.isDatasetTruncated || false,
     enquiriesExactCount,
@@ -5656,11 +5658,13 @@ export function AdminDataProvider({ children }) {
     isLoadingStaff,
     isLoadingServiceRequests,
     isLoadingOrders,
+    isLoadingCustomers,
     databaseError,
     enquiriesError,
     staffError,
     serviceRequestsError,
     ordersError,
+    customersError,
     isPermissionDenied,
     realtimeStatus: isLiveDatabase ? realtimeStatus : 'disabled',
     pagination,
@@ -5671,6 +5675,8 @@ export function AdminDataProvider({ children }) {
     loadAdminStaff,
     loadAdminServiceRequests,
     loadAdminOrders,
+    loadAdminCustomers,
+    createRegularCustomer,
     loadFollowupBadgeStatus,
     followupBadgeStatus,
     findCategory,
@@ -5788,12 +5794,12 @@ export function AdminDataProvider({ children }) {
     isEngineer: ['engineer', 'technical', 'hr', 'account'].includes(adminUser?.role),
     isHr: adminUser?.role === 'hr',
     isTechnical: adminUser?.role === 'technical',
-    isAccount: adminUser?.role === 'account' || adminUser?.role === 'accountant',
+    isAccount: adminUser?.role === 'account',
     isInventoryStaff: adminUser?.role === 'inventory_staff',
-    canEditOrders: ['superadmin', 'hr', 'account', 'accountant', 'technical'].includes((adminUser?.role || '').toLowerCase()),
+    canEditOrders: ['superadmin', 'hr', 'account', 'technical'].includes((adminUser?.role || '').toLowerCase()),
     canWriteCatalog: adminUser?.role === 'superadmin',
     canWriteCategories: adminUser?.role === 'superadmin',
-    canWriteEnquiries: adminUser?.role === 'superadmin',
+    canWriteEnquiries: ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role),
     canWriteInventory: adminUser?.role === 'superadmin' || adminUser?.role === 'inventory_staff',
     canManageStaff: adminUser?.role === 'superadmin',
     canCreateOrders: ['superadmin', 'admin', 'technical', 'engineer', 'hr', 'account'].includes(adminUser?.role),

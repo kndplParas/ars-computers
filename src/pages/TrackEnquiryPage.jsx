@@ -2,14 +2,13 @@ import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import SiteHeader from '../components/SiteHeader'
 import SiteFooter from '../components/SiteFooter'
-import WhatsAppButton from '../components/WhatsAppButton'
 import EnquiryTrackingCard from '../components/EnquiryTrackingCard'
 import '../App.css'
 
 export default function TrackEnquiryPage() {
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'instant' })
-    document.title = 'Track Your Enquiry | ARS Computers Bareilly'
+    document.title = 'Track Your Enquiry | ARS Computers Rudrapur'
   }, [])
 
   return (
@@ -110,7 +109,6 @@ export default function TrackEnquiryPage() {
       </main>
 
       <SiteFooter />
-      <WhatsAppButton />
     </div>
   )
 }

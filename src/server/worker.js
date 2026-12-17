@@ -35,22 +35,34 @@ function jsonResponse(body, status = 200, extraHeaders = {}) {
   })
 }
 
-function safeTokenEqual(provided, expected) {
-  if (typeof provided !== 'string' || typeof expected !== 'string') return false
-  if (provided.length !== expected.length) return false
-
+export async function safeTokenEqual(provided, expected) {
+  if (
+    typeof provided !== 'string' ||
+    typeof expected !== 'string' ||
+    provided.length === 0 ||
+    expected.length === 0
+  ) {
+    return false
+  }
+  const encoder = new TextEncoder()
+  const [providedHash, expectedHash] = await Promise.all([
+    globalThis.crypto.subtle.digest('SHA-256', encoder.encode(provided)),
+    globalThis.crypto.subtle.digest('SHA-256', encoder.encode(expected))
+  ])
+  const a = new Uint8Array(providedHash)
+  const b = new Uint8Array(expectedHash)
   let mismatch = 0
-  for (let index = 0; index < provided.length; index += 1) {
-    mismatch |= provided.charCodeAt(index) ^ expected.charCodeAt(index)
+  for (let index = 0; index < a.length; index += 1) {
+    mismatch |= a[index] ^ b[index]
   }
   return mismatch === 0
 }
 
-function isAuthorizedNotificationRequest(request, env) {
+async function isAuthorizedNotificationRequest(request, env) {
   const expected = env.NOTIFICATION_PROCESS_TOKEN
   if (!expected) return { allowed: false, hidden: true }
   const provided = request.headers.get('x-notification-token') || ''
-  return { allowed: safeTokenEqual(provided, expected), hidden: false }
+  return { allowed: await safeTokenEqual(provided, expected), hidden: false }
 }
 
 export default {
@@ -63,7 +75,7 @@ export default {
         return jsonResponse({ success: false, error: 'Method not allowed.' }, 405)
       }
 
-      const authorization = isAuthorizedNotificationRequest(request, env)
+      const authorization = await isAuthorizedNotificationRequest(request, env)
       if (authorization.hidden) {
         return jsonResponse({ success: false, error: 'Not found.' }, 404)
       }
@@ -136,7 +148,7 @@ export default {
       }
 
       const token = url.pathname.replace(/^\/api\/share\/attachment\//, '').split('?')[0]
-      const clientIp = request.headers.get('cf-connecting-ip') || request.headers.get('x-real-ip') || '0.0.0.0'
+      const clientIp = request.headers.get('cf-connecting-ip') || '0.0.0.0'
       const userAgent = request.headers.get('user-agent') || 'Unknown'
       const supabaseUrl = env.SUPABASE_URL || env.VITE_SUPABASE_URL
       const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY

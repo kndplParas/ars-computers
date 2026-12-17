@@ -60,7 +60,7 @@ export default function AdminOrdersPage() {
   const isInventoryStaff = adminUser?.role === 'inventory_staff'
   const isAdminEmployee = adminUser?.role === 'admin'
   const userRole = (adminUser?.role || '').toLowerCase()
-  const isOrderEditor = ['superadmin', 'hr', 'account', 'accountant', 'technical'].includes(userRole)
+  const isOrderEditor = ['superadmin', 'hr', 'account', 'technical'].includes(userRole)
   const canViewFollowups = canViewPaymentFollowups(adminUser?.role)
   const canCreateFollowups = canCreatePaymentFollowups(adminUser?.role)
 
@@ -310,9 +310,9 @@ export default function AdminOrdersPage() {
         : FOLLOWUP_RESOLUTION_OUTCOMES.PENDING,
       promisedAmount:
         !isPaidPostFollowup &&
-        hasOpenPromise &&
-        summary.latest_promise_remaining_amount != null &&
-        summary.latest_promise_remaining_amount > 0
+          hasOpenPromise &&
+          summary.latest_promise_remaining_amount != null &&
+          summary.latest_promise_remaining_amount > 0
           ? String(summary.latest_promise_remaining_amount)
           : !isPaidPostFollowup && remaining > 0
             ? String(remaining)
@@ -2989,51 +2989,51 @@ export default function AdminOrdersPage() {
                                   </div>
                                 </div>
 
-                                  {entry.is_extension && entry.previous_promised_date && (
-                                    <div style={{ fontSize: '11.5px', color: '#92400e', fontWeight: 600, marginBottom: '4px' }}>
-                                      Extended from {formatIstCalendarDate(entry.previous_promised_date)}
-                                      {entry.previous_promised_amount != null
-                                        ? ` (₹${Number(entry.previous_promised_amount).toFixed(2)})`
-                                        : ''}{' '}
-                                      → {formatIstCalendarDate(entry.promised_date)}
-                                      {entry.promised_amount != null
-                                        ? ` (₹${Number(entry.promised_amount).toFixed(2)})`
-                                        : ''}
-                                    </div>
-                                  )}
-
-                                  <div style={{ color: '#1e293b', lineHeight: 1.45, marginBottom: '6px' }}>
-                                    {entry.call_notes}
+                                {entry.is_extension && entry.previous_promised_date && (
+                                  <div style={{ fontSize: '11.5px', color: '#92400e', fontWeight: 600, marginBottom: '4px' }}>
+                                    Extended from {formatIstCalendarDate(entry.previous_promised_date)}
+                                    {entry.previous_promised_amount != null
+                                      ? ` (₹${Number(entry.previous_promised_amount).toFixed(2)})`
+                                      : ''}{' '}
+                                    → {formatIstCalendarDate(entry.promised_date)}
+                                    {entry.promised_amount != null
+                                      ? ` (₹${Number(entry.promised_amount).toFixed(2)})`
+                                      : ''}
                                   </div>
+                                )}
 
-                                  <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '11.5px', color: '#475569' }}>
-                                    {entry.promised_date && (
-                                      <span>
-                                        <strong>Promised Date:</strong> {formatIstCalendarDate(entry.promised_date)}
-                                      </span>
-                                    )}
-                                    {entry.promised_amount != null && (
-                                      <span>
-                                        <strong>Promised Amt (Unpaid Commitment):</strong> ₹{Number(entry.promised_amount).toFixed(2)}
-                                        {entry.promise_paid_amount > 0 && (
-                                          <> (Paid in window: ₹{Number(entry.promise_paid_amount).toFixed(2)})</>
-                                        )}
-                                      </span>
-                                    )}
-                                    {entry.next_followup_date && (
-                                      <span>
-                                        <strong>Next Follow-up:</strong> {formatIstCalendarDate(entry.next_followup_date)}
-                                      </span>
-                                    )}
-                                    {entry.balance_at_entry != null && (
-                                      <span>
-                                        <strong>Actual Balance Then:</strong> ₹{Number(entry.balance_at_entry).toFixed(2)}
-                                      </span>
-                                    )}
-                                  </div>
+                                <div style={{ color: '#1e293b', lineHeight: 1.45, marginBottom: '6px' }}>
+                                  {entry.call_notes}
                                 </div>
-                              )
-                            })}
+
+                                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '11.5px', color: '#475569' }}>
+                                  {entry.promised_date && (
+                                    <span>
+                                      <strong>Promised Date:</strong> {formatIstCalendarDate(entry.promised_date)}
+                                    </span>
+                                  )}
+                                  {entry.promised_amount != null && (
+                                    <span>
+                                      <strong>Promised Amt (Unpaid Commitment):</strong> ₹{Number(entry.promised_amount).toFixed(2)}
+                                      {entry.promise_paid_amount > 0 && (
+                                        <> (Paid in window: ₹{Number(entry.promise_paid_amount).toFixed(2)})</>
+                                      )}
+                                    </span>
+                                  )}
+                                  {entry.next_followup_date && (
+                                    <span>
+                                      <strong>Next Follow-up:</strong> {formatIstCalendarDate(entry.next_followup_date)}
+                                    </span>
+                                  )}
+                                  {entry.balance_at_entry != null && (
+                                    <span>
+                                      <strong>Actual Balance Then:</strong> ₹{Number(entry.balance_at_entry).toFixed(2)}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )
+                          })}
                         </div>
                       ) : (
                         <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
@@ -4171,7 +4171,7 @@ export default function AdminOrdersPage() {
                           <label htmlFor="followup-promised-date" className="form-label" style={{ fontWeight: 600 }}>
                             Promised Date (IST){' '}
                             {['initial_promise', 'promise_extension'].includes(followupModal.entryKind) &&
-                            followupModal.resolutionOutcome !== FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
+                              followupModal.resolutionOutcome !== FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED
                               ? '*'
                               : ''}
                           </label>
@@ -4233,7 +4233,7 @@ export default function AdminOrdersPage() {
                     <div className="form-group" style={{ margin: 0 }}>
                       <label htmlFor="followup-call-notes" className="form-label" style={{ fontWeight: 600 }}>
                         {followupModal.resolutionOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED ||
-                        followupModal.entryKind === 'followup_completed'
+                          followupModal.entryKind === 'followup_completed'
                           ? 'Completion Reason & Outcome Notes *'
                           : 'Call Notes & Outcome *'}
                       </label>

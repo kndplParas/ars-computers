@@ -36,7 +36,7 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
 
   // Permission & Approval Invariant Resolution
   const userRole = (adminUser?.role || '').toLowerCase()
-  const isAuthorizedRole = ['superadmin', 'hr', 'account', 'accountant', 'technical'].includes(userRole)
+  const isAuthorizedRole = ['superadmin', 'hr', 'account', 'technical'].includes(userRole)
   const isApproved = Boolean(order?.completion_approved_at || order?.status === 'completed')
   const canUserEdit = isSuperadmin || (!isApproved && isAuthorizedRole)
 
@@ -162,7 +162,7 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
           brand: selected.brand || '',
           model: selected.model || '',
           sku: selected.sku || '',
-          unit_price: Number(selected.selling_price) || 0
+          unit_price: Number(selected.price ?? selected.selling_price ?? 0) || 0
         }
       })
     )
@@ -718,7 +718,7 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                           <option value="">— Select Catalog Item —</option>
                           {products.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} {p.sku ? `(${p.sku})` : ''} — ₹{Number(p.selling_price || 0).toLocaleString('en-IN')}
+                              {p.name} {p.sku ? `(${p.sku})` : ''} — ₹{Number(p.price ?? p.selling_price ?? 0).toLocaleString('en-IN')}
                             </option>
                           ))}
                         </select>

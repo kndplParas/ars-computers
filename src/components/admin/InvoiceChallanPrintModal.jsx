@@ -156,6 +156,35 @@ export default function InvoiceChallanPrintModal({
     setActiveAuditTab(documentRecord ? 'payments' : 'none')
   }, [documentRecord?.id, documentRecord?.document_type, isOpen])
 
+  const pendingLatestPrintRef = useRef(false)
+  const docId = documentRecord?.id || null
+
+  const executePrintNow = useCallback(() => {
+    if (!docId) return
+    if (typeof recordBillingDocumentPrint === 'function') {
+      Promise.resolve(recordBillingDocumentPrint(docId)).catch(() => {
+        // Non-blocking audit log
+      })
+    }
+    prepareChallanPrintFit()
+    if (typeof window !== 'undefined' && typeof window.print === 'function') {
+      try {
+        window.print()
+      } catch (err) {
+        setPrintError(err?.message || 'Unable to open browser print dialog. Please use Ctrl+P / Cmd+P.')
+      }
+    } else {
+      setPrintError('Browser print is unavailable in this environment. Please use Ctrl+P / Cmd+P.')
+    }
+  }, [docId, prepareChallanPrintFit, recordBillingDocumentPrint])
+
+  useEffect(() => {
+    if (isOpen && docId && pendingLatestPrintRef.current && selectedVersionNumber === null) {
+      pendingLatestPrintRef.current = false
+      executePrintNow()
+    }
+  }, [isOpen, docId, selectedVersionNumber, executePrintNow])
+
   if (!isOpen || !documentRecord) return null
 
   const versions = Array.isArray(documentRecord.versions) ? documentRecord.versions : []
@@ -196,23 +225,11 @@ export default function InvoiceChallanPrintModal({
   const handlePrint = () => {
     setPrintError(null)
     if (selectedVersionNumber !== null) {
+      pendingLatestPrintRef.current = true
       setSelectedVersionNumber(null)
+      return
     }
-    if (typeof recordBillingDocumentPrint === 'function') {
-      Promise.resolve(recordBillingDocumentPrint(documentRecord.id)).catch(() => {
-        // Non-blocking audit log
-      })
-    }
-    prepareChallanPrintFit()
-    if (typeof window !== 'undefined' && typeof window.print === 'function') {
-      try {
-        window.print()
-      } catch (err) {
-        setPrintError(err?.message || 'Unable to open browser print dialog. Please use Ctrl+P / Cmd+P.')
-      }
-    } else {
-      setPrintError('Browser print is unavailable in this environment. Please use Ctrl+P / Cmd+P.')
-    }
+    executePrintNow()
   }
 
   const handleConfirmCancel = async (e) => {

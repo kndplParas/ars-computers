@@ -25,14 +25,12 @@ const MAX_EMAIL_LENGTH = 254
 const CONTACT_NOTIFY_MAX_BODY_BYTES = 8192
 const CONTACT_NOTIFY_RATE_WINDOW_MS = 60_000
 const CONTACT_NOTIFY_RATE_MAX_REQUESTS = 15
-const CONTACT_NOTIFY_RATE_MAX_KEYS = 1000
 const CONTACT_PHONE_PATTERN = /^[+]?[(]?[0-9]{1,4}[)]?[-\s./0-9]{6,15}$/
 const CONTACT_RECENT_DEDUP_TTL_MS = 10 * 60 * 1000
 const CONTACT_RECENT_DEDUP_MAX_KEYS = 1000
 export const OFFICIAL_CONTACT_NOTIFICATION_EMAIL = 'arscomputer.ukdrdr@gmail.com'
 
 const inFlightContactNotifications = new Map()
-const contactNotifyRateLimits = new Map()
 const recentContactSubmissions = new Map()
 
 const ENQUIRY_CATEGORY_LABELS = {
@@ -414,19 +412,21 @@ export function buildAssignmentEmail({
   appBaseUrl = DEFAULT_APP_BASE_URL
 }) {
   const isReassignment = eventType === 'enquiry_reassigned'
-  const reference = enquiryReference(payload)
+  const reference = sanitizeHeaderText(enquiryReference(payload))
   const customerName = payload.customer_name || 'Customer'
   const previousName = payload.previous_employee_name || payload.previous_employee_id || ''
   const previousCode = payload.previous_employee_code ? ` [${payload.previous_employee_code}]` : ''
-  const newName = payload.new_employee_name || payload.new_employee_id || 'Assigned employee'
+  const newName = sanitizeHeaderText(payload.new_employee_name || payload.new_employee_id || 'Assigned employee')
   const newCode = payload.new_employee_code ? ` [${payload.new_employee_code}]` : ''
   const assignedAt = formatIstDateTime(payload.assigned_at)
   const actionUrl = buildAdminEnquiryUrl(appBaseUrl, payload.enquiry_id)
   const assignmentLabel = isReassignment ? 'Employee reassignment' : 'New assignment'
 
-  const subject = isReassignment
-    ? `[ARS Computers] Enquiry ${reference} reassigned to ${newName}`
-    : `[ARS Computers] Enquiry ${reference} assigned to ${newName}`
+  const subject = sanitizeHeaderText(
+    isReassignment
+      ? `[ARS Computers] Enquiry ${reference} reassigned to ${newName}`
+      : `[ARS Computers] Enquiry ${reference} assigned to ${newName}`
+  )
 
   const textLines = [
     isReassignment
@@ -838,7 +838,7 @@ async function resetStaleProcessing(config, fetchImpl, now) {
 async function expireOldPending(config, fetchImpl, now) {
   const cutoff = new Date(now.getTime() - config.maxAgeHours * 60 * 60 * 1000).toISOString()
   const params = new URLSearchParams({
-    status: 'eq.pending',
+    status: 'in.(pending,failed)',
     created_at: `lt.${cutoff}`
   })
 
@@ -1223,36 +1223,53 @@ export function validateContactNotifyOrigin(request, appBaseUrl = DEFAULT_APP_BA
   return true
 }
 
-function checkContactNotifyRateLimit(clientKey, nowMs) {
-  // Prune expired buckets when approaching capacity so memory stays bounded.
-  if (contactNotifyRateLimits.size >= CONTACT_NOTIFY_RATE_MAX_KEYS) {
-    for (const [key, bucket] of contactNotifyRateLimits.entries()) {
-      if (nowMs - bucket.windowStart >= CONTACT_NOTIFY_RATE_WINDOW_MS) {
-        contactNotifyRateLimits.delete(key)
-      }
-    }
-    if (contactNotifyRateLimits.size >= CONTACT_NOTIFY_RATE_MAX_KEYS) {
-      const oldestKey = contactNotifyRateLimits.keys().next().value
-      if (oldestKey !== undefined) contactNotifyRateLimits.delete(oldestKey)
-    }
+async function hashContactClientIp(clientIp) {
+  const digest = await globalThis.crypto.subtle.digest(
+    'SHA-256',
+    new TextEncoder().encode(`ars-contact:${clientIp}`)
+  )
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+}
+
+async function checkContactNotifySharedRateLimit(config, clientIp, fetchImpl = fetch) {
+  if (!config?.supabaseUrl || !config?.serviceRoleKey) {
+    return { ok: false, allowed: false, retryAfterSeconds: 60 }
   }
 
-  const existing = contactNotifyRateLimits.get(clientKey)
-  if (!existing || nowMs - existing.windowStart >= CONTACT_NOTIFY_RATE_WINDOW_MS) {
-    contactNotifyRateLimits.set(clientKey, { windowStart: nowMs, count: 1 })
-    return { allowed: true, retryAfterSeconds: 0 }
-  }
-
-  if (existing.count >= CONTACT_NOTIFY_RATE_MAX_REQUESTS) {
-    const remainingMs = CONTACT_NOTIFY_RATE_WINDOW_MS - (nowMs - existing.windowStart)
+  try {
+    const ipHash = await hashContactClientIp(clientIp)
+    const response = await fetchImpl(`${config.supabaseUrl}/rest/v1/rpc/check_worker_rate_limit`, {
+      method: 'POST',
+      headers: {
+        apikey: config.serviceRoleKey,
+        Authorization: `Bearer ${config.serviceRoleKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        p_scope: 'contact_notify',
+        p_ip_hash: ipHash,
+        p_window_seconds: Math.floor(CONTACT_NOTIFY_RATE_WINDOW_MS / 1000),
+        p_max_requests: CONTACT_NOTIFY_RATE_MAX_REQUESTS,
+        p_increment: true
+      })
+    })
+    if (!response.ok) {
+      return { ok: false, allowed: false, retryAfterSeconds: 60 }
+    }
+    const data = await response.json()
+    if (!data || typeof data !== 'object') {
+      return { ok: false, allowed: false, retryAfterSeconds: 60 }
+    }
     return {
-      allowed: false,
-      retryAfterSeconds: Math.max(1, Math.ceil(remainingMs / 1000))
+      ok: true,
+      allowed: data.allowed === true,
+      retryAfterSeconds: Number(data.retry_after_seconds || 60)
     }
+  } catch {
+    return { ok: false, allowed: false, retryAfterSeconds: 60 }
   }
-
-  existing.count += 1
-  return { allowed: true, retryAfterSeconds: 0 }
 }
 
 function sanitizeInlineText(value) {
@@ -1441,9 +1458,10 @@ async function buildContactSubmissionKey({
   clientSubmissionId,
   nowMs
 }) {
+  const bucketToken = `bucket:${Math.floor(nowMs / 300_000)}`
   const scopeToken = clientSubmissionId
-    ? `id:${clientSubmissionId}`
-    : `bucket:${Math.floor(nowMs / 300_000)}`
+    ? `${bucketToken}:id:${clientSubmissionId}`
+    : bucketToken
   const rawMaterial = [
     scopeToken,
     normalizeEmail(recipientEmail),
@@ -1687,15 +1705,22 @@ export async function handleContactNotifyRequest(request, env = {}, deps = {}) {
       : typeof deps.now === 'function'
         ? deps.now()
         : new Date()
-  const clientIp =
-    request.headers.get('cf-connecting-ip') ||
-    request.headers.get('x-real-ip') ||
-    'unknown'
-  const rateCheck = checkContactNotifyRateLimit(clientIp, now.getTime())
+  const clientIp = request.headers.get('cf-connecting-ip') || 'unknown'
+  const rateCheck =
+    typeof deps.checkRateLimit === 'function'
+      ? await deps.checkRateLimit(clientIp, now.getTime())
+      : await checkContactNotifySharedRateLimit(config, clientIp, deps.fetchImpl || fetch)
+  if (rateCheck.ok === false) {
+    return {
+      status: 503,
+      headers: { 'Retry-After': '60' },
+      body: { success: false, error: 'Notification service temporarily unavailable. Please try again shortly.' }
+    }
+  }
   if (!rateCheck.allowed) {
     return {
       status: 429,
-      headers: { 'Retry-After': String(rateCheck.retryAfterSeconds) },
+      headers: { 'Retry-After': String(rateCheck.retryAfterSeconds || 60) },
       body: { success: false, error: 'Too many notification requests. Please try again shortly.' }
     }
   }
@@ -1710,7 +1735,24 @@ export async function handleContactNotifyRequest(request, env = {}, deps = {}) {
 
   let rawBody = ''
   try {
-    rawBody = await request.text()
+    if (request.body && typeof request.body.getReader === 'function') {
+      const reader = request.body.getReader()
+      const decoder = new TextDecoder()
+      let totalBytes = 0
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        totalBytes += value.byteLength
+        if (totalBytes > CONTACT_NOTIFY_MAX_BODY_BYTES) {
+          try { await reader.cancel() } catch {}
+          return { status: 413, body: { success: false, error: 'Payload too large.' } }
+        }
+        rawBody += decoder.decode(value, { stream: true })
+      }
+      rawBody += decoder.decode()
+    } else {
+      rawBody = await request.text()
+    }
   } catch {
     return { status: 400, body: { success: false, error: 'Invalid request body.' } }
   }

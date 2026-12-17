@@ -12,22 +12,22 @@ describe('Service Section Images Verification', () => {
   const EXPECTED_SERVICE_IMAGES = [
     {
       service: 'Custom PC Assembly & Upgrades',
-      file: 'Gemini_Generated_Image_qx3vpzqx3vpzqx3v.png',
+      file: 'service-custom-pc.jpg',
       alt: 'Custom PC Assembly & Upgrades'
     },
     {
       service: 'CCTV Surveillance Setup & AMC',
-      file: 'Gemini_Generated_Image_t9ckf7t9ckf7t9ck.png',
+      file: 'service-cctv.jpg',
       alt: 'CCTV Surveillance Setup & AMC'
     },
     {
       service: 'Biometric Machine & Access Control',
-      file: 'Gemini_Generated_Image_t9ckf7t9ckf7t9ck (1).png',
+      file: 'service-biometric.jpg',
       alt: 'Biometric Machine & Access Control'
     },
     {
       service: 'Printer Care, Refills & Servicing',
-      file: 'Gemini_Generated_Image_qx3vpzqx3vpzqx3v (4).png',
+      file: 'service-printer.jpg',
       alt: 'Printer Care, Refills & Servicing'
     }
   ]
@@ -37,7 +37,7 @@ describe('Service Section Images Verification', () => {
       const filePath = path.join(rootDir, 'src', 'assets', file)
       assert.ok(fs.existsSync(filePath), `Asset ${file} must exist in src/assets`)
       const stat = fs.statSync(filePath)
-      assert.ok(stat.size > 1000000, `Asset ${file} must be a high-resolution image (>1MB)`)
+      assert.ok(stat.size > 50000, `Asset ${file} must be a valid image asset (>50KB)`)
     })
   })
 

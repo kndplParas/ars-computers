@@ -854,7 +854,6 @@ export async function fetchAdminCategories() {
     const { data, error } = await supabase
       .from('categories')
       .select(APPROVED_PUBLIC_CATEGORY_COLUMNS)
-      .eq('is_active', true)
       .order('display_order', { ascending: true })
       .order('title', { ascending: true })
 

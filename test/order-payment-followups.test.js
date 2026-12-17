@@ -681,7 +681,7 @@ test('Suite 5: Frontend UI & Provider Clarity Rules (No Toggle, Open-Order Sched
     assert.doesNotMatch(ordersPageSrc, /Enable Follow-up/i, 'Must NOT add an ON/OFF follow-up toggle')
     assert.match(
       ordersPageSrc,
-      /const isOrderEditor = \['superadmin', 'hr', 'account', 'accountant', 'technical'\]\.includes\(userRole\)/
+      /const isOrderEditor = \['superadmin', 'hr', 'account', 'technical'\]\.includes\(userRole\)/
     )
   })
 })

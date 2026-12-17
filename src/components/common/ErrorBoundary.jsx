@@ -101,7 +101,7 @@ export class ErrorBoundary extends React.Component {
                   🔄 Update Application
                 </button>
                 <Link
-                  to="/admin"
+                  to={typeof window !== 'undefined' && window.location.pathname.startsWith('/admin') ? '/admin' : '/'}
                   onClick={() => this.setState({ hasError: false, error: null })}
                   style={{
                     padding: '10px 24px',
@@ -114,7 +114,7 @@ export class ErrorBoundary extends React.Component {
                     display: 'inline-block'
                   }}
                 >
-                  Go to Dashboard
+                  {typeof window !== 'undefined' && window.location.pathname.startsWith('/admin') ? 'Go to Dashboard' : 'Back to Home'}
                 </Link>
               </div>
             </div>
@@ -206,7 +206,7 @@ export class ErrorBoundary extends React.Component {
                 🔄 Refresh Page
               </button>
               <Link
-                to="/admin"
+                to={typeof window !== 'undefined' && window.location.pathname.startsWith('/admin') ? '/admin' : '/'}
                 onClick={() => this.setState({ hasError: false, error: null })}
                 style={{
                   padding: '10px 24px',
@@ -219,7 +219,7 @@ export class ErrorBoundary extends React.Component {
                   display: 'inline-block'
                 }}
               >
-                Go to Dashboard
+                {typeof window !== 'undefined' && window.location.pathname.startsWith('/admin') ? 'Go to Dashboard' : 'Back to Home'}
               </Link>
             </div>
           </div>

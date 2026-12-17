@@ -61,7 +61,7 @@ test('Sticky Actions work for pending-rejection rows without hiding their amber 
   css.includes('.row-pending-rejection .enquiry-actions-cell') &&
   css.includes('background: #fffbeb'))
 test('Actions action groups wrap safely for approve/remove workflows',
-  css.includes('.enquiries-table-wrap .enquiry-actions-cell > div') &&
+  /\.enquiries-table-wrap\s+\.enquiry-actions-cell\s*>\s*div/.test(css) &&
   css.includes('flex-wrap: wrap'))
 test('Desktop table uses natural column sizing and scrolls horizontally inside the container',
   css.includes('table-layout: auto') &&

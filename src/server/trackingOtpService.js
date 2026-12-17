@@ -76,21 +76,130 @@ function noStoreJson(body, status = 200) {
   })
 }
 
-async function readJsonBody(request) {
+const MAX_TRACKING_BODY_BYTES = 4096
+
+function validateTrackingOrigin(request, env = {}) {
+  const fetchSite = String(request.headers.get('sec-fetch-site') || '').trim().toLowerCase()
+  if (fetchSite === 'cross-site') return false
+
+  let requestUrl
   try {
-    const body = await request.json()
-    return body && typeof body === 'object' ? body : {}
+    requestUrl = new URL(request.url)
   } catch {
-    return {}
+    return false
+  }
+
+  const allowedOrigins = new Set([
+    requestUrl.origin,
+    'https://arscomputer.com',
+    'https://www.arscomputer.com'
+  ])
+  if (env.APP_BASE_URL) {
+    try {
+      allowedOrigins.add(new URL(env.APP_BASE_URL).origin)
+    } catch {
+      // Ignore malformed optional APP_BASE_URL
+    }
+  }
+
+  const isLocalHost = (h) => h === 'localhost' || h === '127.0.0.1' || h === '[::1]'
+  const isAllowedUrl = (candidate) => {
+    try {
+      const parsed = new URL(candidate)
+      if (allowedOrigins.has(parsed.origin)) return true
+      return isLocalHost(requestUrl.hostname) && isLocalHost(parsed.hostname)
+    } catch {
+      return false
+    }
+  }
+
+  const originHeader = request.headers.get('origin')
+  if (originHeader !== null) {
+    const trimmed = originHeader.trim()
+    if (!trimmed || trimmed === 'null') return false
+    return isAllowedUrl(trimmed)
+  }
+
+  const refererHeader = request.headers.get('referer')
+  if (refererHeader !== null) {
+    const trimmed = refererHeader.trim()
+    if (!trimmed) return false
+    return isAllowedUrl(trimmed)
+  }
+
+  return true
+}
+
+async function readTrackingJsonBody(request, env = {}) {
+  if (!validateTrackingOrigin(request, env)) {
+    return { ok: false, status: 403, error: 'Cross-origin tracking requests are not permitted.' }
+  }
+
+  const contentType = String(request.headers.get('content-type') || '').toLowerCase()
+  if (!contentType.includes('application/json')) {
+    return { ok: false, status: 415, error: 'Content-Type must be application/json.' }
+  }
+
+  const contentLengthHeader = request.headers.get('content-length')
+  if (contentLengthHeader !== null) {
+    const contentLength = Number.parseInt(contentLengthHeader, 10)
+    if (Number.isFinite(contentLength) && contentLength > MAX_TRACKING_BODY_BYTES) {
+      return { ok: false, status: 413, error: 'Payload too large.' }
+    }
+  }
+
+  let rawText = ''
+  try {
+    if (request.body && typeof request.body.getReader === 'function') {
+      const reader = request.body.getReader()
+      const decoder = new TextDecoder()
+      let totalBytes = 0
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        totalBytes += value.byteLength
+        if (totalBytes > MAX_TRACKING_BODY_BYTES) {
+          try { await reader.cancel() } catch {}
+          return { ok: false, status: 413, error: 'Payload too large.' }
+        }
+        rawText += decoder.decode(value, { stream: true })
+      }
+      rawText += decoder.decode()
+    } else {
+      rawText = await request.text()
+      if (new TextEncoder().encode(rawText).length > MAX_TRACKING_BODY_BYTES) {
+        return { ok: false, status: 413, error: 'Payload too large.' }
+      }
+    }
+  } catch {
+    return { ok: false, status: 400, error: GENERIC_FAIL_MESSAGE }
+  }
+
+  try {
+    const parsed = rawText ? JSON.parse(rawText) : {}
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, status: 400, error: GENERIC_FAIL_MESSAGE }
+    }
+    return { ok: true, body: parsed }
+  } catch {
+    return { ok: false, status: 400, error: GENERIC_FAIL_MESSAGE }
   }
 }
 
-export function isValidTrackContact(contact) {
+export function normalizeTrackIdentifier(contact) {
   const value = String(contact ?? '').trim()
-  if (!value) return false
-  if (EMAIL_PATTERN.test(value) && value.length <= 254) return true
+  if (EMAIL_PATTERN.test(value) && value.length <= 254) {
+    return value.toLowerCase()
+  }
   const digits = value.replaceAll(/[^0-9]/g, '')
-  return digits.length >= 10 && digits.length <= 15
+  if (digits.length >= 10 && digits.length <= 15) {
+    return digits.slice(-12)
+  }
+  return null
+}
+
+export function isValidTrackContact(contact) {
+  return normalizeTrackIdentifier(contact) !== null
 }
 
 /** SHA-256 hex of the client IP — lets the database throttle per caller. */
@@ -108,14 +217,6 @@ function bufferToHex(buffer) {
   return Array.from(new Uint8Array(buffer))
     .map((byte) => byte.toString(16).padStart(2, '0'))
     .join('')
-}
-
-function hexToBuffer(hex) {
-  const bytes = new Uint8Array(hex.length / 2)
-  for (let index = 0; index < bytes.length; index += 1) {
-    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16)
-  }
-  return bytes.buffer
 }
 
 /**
@@ -149,28 +250,6 @@ async function hmacOtpMaterial(secret, identifier, code) {
     key,
     new TextEncoder().encode(`${OTP_HMAC_PURPOSE}:${identifier}:${code}`)
   )
-}
-
-/** Constant-time compare of two equal-length digest buffers. */
-function timingSafeDigestEqual(candidate, stored) {
-  const a = new Uint8Array(candidate)
-  const b = new Uint8Array(stored)
-  if (a.length !== b.length) return false
-  // Prefer the runtime constant-time primitive.
-  if (typeof crypto.subtle?.timingSafeEqual === 'function') {
-    const equal = crypto.subtle.timingSafeEqual(a.buffer.slice(0), b.buffer.slice(0))
-    return equal === true
-  }
-  // Branch-free fallback: fold byte differences instead of returning early.
-  let diff = 0
-  for (let index = 0; index < a.length; index += 1) {
-    diff |= a[index] ^ b[index]
-  }
-  return diff === 0
-}
-
-function isSha256Hex(value) {
-  return typeof value === 'string' && value.length === SHA256_HEX_LENGTH && /^[0-9a-f]{64}$/.test(value)
 }
 
 function randomSessionToken() {
@@ -243,7 +322,11 @@ function buildOtpEmail({ code, expiresInMinutes }) {
 }
 
 export async function handleTrackingOtpRequest(request, env) {
-  const body = await readJsonBody(request)
+  const parsed = await readTrackingJsonBody(request, env)
+  if (!parsed.ok) {
+    return noStoreJson({ success: false, error: parsed.error }, parsed.status)
+  }
+  const body = parsed.body
   const contact = String(body.contact ?? '').trim()
 
   if (!isValidTrackContact(contact)) {
@@ -279,7 +362,7 @@ export async function handleTrackingOtpRequest(request, env) {
 
       if (!sealed.ok) {
         console.error('[tracking-otp] Challenge could not be sealed.')
-        return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 429)
+        return noStoreJson({ success: true, message: GENERIC_OTP_MESSAGE })
       }
 
       const config = getNotificationConfig(env)
@@ -290,8 +373,8 @@ export async function handleTrackingOtpRequest(request, env) {
           subject: email.subject,
           text: email.text,
           html: email.html,
-          // Unique per send attempt without revealing anything.
-          idempotencyKey: `ars-otp-${clientHash.slice(0, 16)}-${Date.now()}`
+          // Unique per send attempt without colliding across concurrent same-IP requests.
+          idempotencyKey: `ars-otp-${clientHash.slice(0, 12)}-${Date.now()}-${globalThis.crypto.randomUUID().slice(0, 8)}`
         })
       } catch (deliveryError) {
         if (deliveryError instanceof NotificationRecipientRejectedError) {
@@ -300,28 +383,36 @@ export async function handleTrackingOtpRequest(request, env) {
           console.warn(
             `[tracking-otp] Email delivery rejected: recipient deliverability validation failure (HTTP ${deliveryError.statusCode || 422}).`
           )
-          return noStoreJson({ success: true, message: GENERIC_OTP_MESSAGE })
+        } else {
+          // Log operational delivery error server-side without creating a 503 vs 200
+          // registration-status side channel for external callers.
+          console.error('[tracking-otp] Email delivery failed:', deliveryError?.message || deliveryError)
         }
-        throw deliveryError
+        return noStoreJson({ success: true, message: GENERIC_OTP_MESSAGE })
       }
     }
 
     // Identical generic success in every path: delivered, undelivered,
-    // unregistered and rate-limited callers cannot be told apart.
+    // unregistered, sealing failure, and delivery failure cannot be told apart.
     return noStoreJson({ success: true, message: GENERIC_OTP_MESSAGE })
   } catch (error) {
     console.error('[tracking-otp] OTP request failed:', error?.message || error)
-    return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 503)
+    return noStoreJson({ success: true, message: GENERIC_OTP_MESSAGE })
   }
 }
 
 export async function handleTrackingOtpVerify(request, env) {
-  const body = await readJsonBody(request)
+  const parsed = await readTrackingJsonBody(request, env)
+  if (!parsed.ok) {
+    return noStoreJson({ success: false, error: parsed.error }, parsed.status)
+  }
+  const body = parsed.body
   const contact = String(body.contact ?? '').trim()
   const code = String(body.code ?? '').trim()
   const digits = code.replaceAll(/[^0-9]/g, '')
 
-  if (!isValidTrackContact(contact) || !/^[0-9]{4,8}$/.test(digits)) {
+  const identifier = normalizeTrackIdentifier(contact)
+  if (!identifier || !/^[0-9]{4,8}$/.test(digits)) {
     return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 400)
   }
 
@@ -331,42 +422,28 @@ export async function handleTrackingOtpVerify(request, env) {
   }
 
   try {
-    const { ok, data } = await callTrackingRpc(env, 'fetch_tracking_otp_challenge', {
-      p_contact: contact
-    })
-
-    if (!ok || !data?.code_hash || !data?.identifier || !isSha256Hex(data.code_hash)) {
-      return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 401)
-    }
-
-    // Constant-time comparison of two SHA-256-length HMAC digests.
-    const candidate = await hmacOtpMaterial(secret, String(data.identifier), digits)
-    const stored = hexToBuffer(data.code_hash)
-    if (!timingSafeDigestEqual(candidate, stored)) {
-      // Wrong code: burn one of the per-identifier verify attempts (5 → 30 min
-      // lockout inside the database). Failure mode stays generic.
-      await callTrackingRpc(env, 'fail_tracking_otp', { p_contact: contact }).catch(() => null)
-      return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 401)
-    }
-
-    // Correct code: mint a 256-bit CSPRNG session token and hand the database
-    // ONLY its SHA-256 hash. The database consumes the challenge row in the
-    // same transaction (single use + replay prevention).
+    // Compute candidate HMAC & session token hash up front so the entire
+    // lock -> expiry/lockout check -> compare -> attempt increment / consume
+    // runs inside ONE atomic PostgreSQL transaction.
+    const candidate = await hmacOtpMaterial(secret, identifier, digits)
+    const candidateHex = bufferToHex(candidate)
     const sessionToken = randomSessionToken()
     const sessionTokenHash = await sha256Hex(sessionToken)
-    const completed = await callTrackingRpc(env, 'complete_tracking_otp', {
+
+    const { ok, data } = await callTrackingRpc(env, 'verify_and_consume_tracking_otp', {
       p_contact: contact,
-      p_token_hash: sessionTokenHash
+      p_candidate_hash: candidateHex,
+      p_session_token_hash: sessionTokenHash
     })
 
-    if (!completed.ok) {
+    if (!ok || !data?.verified) {
       return noStoreJson({ success: false, error: GENERIC_FAIL_MESSAGE }, 401)
     }
 
     return noStoreJson({
       success: true,
       sessionToken,
-      expiresInMinutes: completed.data?.expires_in_minutes || 45
+      expiresInMinutes: data.expires_in_minutes || 45
     })
   } catch (error) {
     console.error('[tracking-otp] OTP verify failed:', error?.message || error)
@@ -375,7 +452,11 @@ export async function handleTrackingOtpVerify(request, env) {
 }
 
 export async function handleTrackingEnquiries(request, env) {
-  const body = await readJsonBody(request)
+  const parsed = await readTrackingJsonBody(request, env)
+  if (!parsed.ok) {
+    return noStoreJson({ success: false, error: parsed.error }, parsed.status)
+  }
+  const body = parsed.body
   const sessionToken = String(body.sessionToken ?? '').trim()
 
   if (!sessionToken || sessionToken.length > SHA256_HEX_LENGTH) {

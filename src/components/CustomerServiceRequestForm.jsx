@@ -452,12 +452,17 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
     }
   }
 
-  const handleCopyTicket = () => {
+  const handleCopyTicket = async () => {
     const reference = submittedTicket?.enquiry_number || submittedTicket?.ticket_number
-    if (reference) {
-      navigator.clipboard.writeText(reference)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2500)
+    if (!reference) return
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(reference)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 2500)
+      }
+    } catch {
+      // Clipboard write may be blocked in non-HTTPS or restricted contexts
     }
   }
 

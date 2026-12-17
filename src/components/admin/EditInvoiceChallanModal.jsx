@@ -332,7 +332,7 @@ export default function EditInvoiceChallanModal({
                       </button>
                     )}
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(180px, 2.2fr) minmax(110px, 1fr) 85px 110px 110px', gap: '8px', alignItems: 'center' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))', gap: '8px', alignItems: 'center' }}>
                     <input
                       type="text"
                       className="admin-input"

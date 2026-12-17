@@ -740,6 +740,14 @@ export default function AdminStaffPage() {
                     }
                     roleIcon = '📦'
                     roleDisplay = 'Inventory Staff'
+                  } else if (member.role === 'account') {
+                    roleBadgeStyle = {
+                      background: '#ecfdf5',
+                      color: '#047857',
+                      border: '1px solid #a7f3d0'
+                    }
+                    roleIcon = '💼'
+                    roleDisplay = 'Accounts'
                   }
 
                   return (

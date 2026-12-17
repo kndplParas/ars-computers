@@ -77,7 +77,6 @@ export async function fetchMonthlyBusinessData(year, monthIndex, supabaseClient)
   const targetRange = getMonthDateRange(year, monthIndex)
   const prevMonthIndex = monthIndex === 0 ? 11 : monthIndex - 1
   const prevYear = monthIndex === 0 ? year - 1 : year
-  const prevRange = getMonthDateRange(prevYear, prevMonthIndex)
 
   // 1. Fetch categories
   const { data: categories, error: catErr } = await supabaseClient

@@ -88,7 +88,7 @@ describe('Issue 2: CCTV Product Card & Gallery Image Mapping', () => {
 
     assert.ok(Array.isArray(product.images) && product.images.length === 3, 'Must have exactly 3 gallery images')
     assert.ok(
-      product.images[0].includes('Gemini_Generated_Image_syg1dgsyg1dgsyg1') && !product.images[0].includes('(1)'),
+      product.images[0].includes('prod-cctv-kit-4ch'),
       `Primary image must be 4-channel infographic, got: ${product.images[0]}`
     )
   })
@@ -101,7 +101,7 @@ describe('Issue 2: CCTV Product Card & Gallery Image Mapping', () => {
     assert.equal(product.images.length, 3, 'Product must have 3 images')
     // 1. 4-channel
     assert.ok(
-      product.images[0].includes('Gemini_Generated_Image_syg1dgsyg1dgsyg1') && !product.images[0].includes('(1)'),
+      product.images[0].includes('prod-cctv-kit-4ch'),
       `View 1 must be 4-channel infographic, got: ${product.images[0]}`
     )
     // 2. 8-channel
@@ -111,7 +111,7 @@ describe('Issue 2: CCTV Product Card & Gallery Image Mapping', () => {
     )
     // 3. 16-channel
     assert.ok(
-      decodeURIComponent(product.images[2]).includes('Gemini_Generated_Image_syg1dgsyg1dgsyg1 (1)'),
+      decodeURIComponent(product.images[2]).includes('prod-cctv-kit-16ch'),
       `View 3 must be 16-channel infographic, got: ${product.images[2]}`
     )
   })
