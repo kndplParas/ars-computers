@@ -2,6 +2,11 @@ import { useState, useEffect } from 'react'
 import { Link, useNavigate, useLocation } from 'react-router-dom'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { isSupabaseConfigured } from '../../lib/supabase'
+import {
+  useFormValidation,
+  getFieldAccessibilityProps,
+  mapServerErrorToField
+} from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -26,6 +31,7 @@ function AdminLoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const { fieldErrors, clearFieldError, clearAllErrors, handleValidationFailure } = useFormValidation()
 
   // Redirect destination after successful login (sanitized to avoid login loops)
   const rawFrom = location.state?.from?.pathname
@@ -39,29 +45,31 @@ function AdminLoginPage() {
   }, [isAuthenticated, isSubmitting, navigate, destination])
 
   const validate = () => {
+    const errs = {}
     if (!email.trim()) {
-      return 'Please enter your administrator email.'
-    }
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-    if (!emailRegex.test(email.trim())) {
-      return 'Please enter a valid email address.'
+      errs.email = 'Please enter your administrator email.'
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      errs.email = 'Please enter a valid email address.'
     }
     if (!password) {
-      return 'Please enter your password.'
+      errs.password = 'Please enter your password.'
+    } else if (password.length < 6) {
+      errs.password = 'Password must be at least 6 characters.'
     }
-    if (password.length < 6) {
-      return 'Password must be at least 6 characters.'
-    }
-    return null
+    return errs
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    const formEl = e.currentTarget
+    clearAllErrors()
     setError(null)
 
-    const validationError = validate()
-    if (validationError) {
-      setError(validationError)
+    const errs = validate()
+    const firstErrMsg = errs.email || errs.password
+    if (firstErrMsg) {
+      setError(firstErrMsg)
+      handleValidationFailure(formEl, errs)
       return
     }
 
@@ -73,7 +81,15 @@ function AdminLoginPage() {
       }
       navigate(destination, { replace: true })
     } catch (err) {
-      setError(err.message || 'Login failed. Please check your credentials.')
+      const msg = err.message || 'Login failed. Please check your credentials.'
+      setError(msg)
+      const matched = mapServerErrorToField(msg, [
+        { field: 'email', pattern: /email/i },
+        { field: 'password', pattern: /password/i }
+      ])
+      if (matched) {
+        handleValidationFailure(formEl, { [matched]: msg })
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -165,13 +181,18 @@ function AdminLoginPage() {
               value={email}
               onChange={(e) => {
                 setEmail(e.target.value)
+                clearFieldError('email')
                 if (error) setError(null)
               }}
               placeholder="admin@arscomputers.com"
               disabled={isSubmitting || isLoading}
               autoComplete="username"
               required
+              {...getFieldAccessibilityProps('email', fieldErrors.email, 'admin-email')}
             />
+            {fieldErrors.email && (
+              <span id="admin-email-error" className="ars-field-error" role="alert">{fieldErrors.email}</span>
+            )}
           </div>
 
           <div className="admin-form-group">
@@ -196,14 +217,19 @@ function AdminLoginPage() {
                 value={password}
                 onChange={(e) => {
                   setPassword(e.target.value)
+                  clearFieldError('password')
                   if (error) setError(null)
                 }}
                 placeholder="••••••••••••"
                 disabled={isSubmitting || isLoading}
                 autoComplete="current-password"
                 required
+                {...getFieldAccessibilityProps('password', fieldErrors.password, 'admin-password')}
               />
             </div>
+            {fieldErrors.password && (
+              <span id="admin-password-error" className="ars-field-error" role="alert">{fieldErrors.password}</span>
+            )}
           </div>
 
           <button

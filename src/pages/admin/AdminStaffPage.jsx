@@ -4,6 +4,11 @@ import AdminLayout from '../../components/admin/AdminLayout'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
 import { normalizeAadhaar, validateAadhaar, formatAadhaarDisplay } from '../../utils/aadhaarFormatter'
+import {
+  collectNativeValidationErrors,
+  focusFirstInvalidField,
+  mapServerErrorToField
+} from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -72,6 +77,7 @@ export default function AdminStaffPage() {
     aadhaarNumber: ''
   })
   const [inviteError, setInviteError] = useState(null)
+  const [inviteFieldErrors, setInviteFieldErrors] = useState({})
   const [isRegistering, setIsRegistering] = useState(false)
 
   // Filter & Search State
@@ -122,21 +128,39 @@ export default function AdminStaffPage() {
       role: member.role || 'admin',
       isActive: member.is_active !== false
     })
+    const formEl = e.currentTarget
     setProfileError(null)
+
+    const { fieldErrors: nativeErrors, firstMessage } = collectNativeValidationErrors(formEl)
+    if (Object.keys(nativeErrors).length > 0) {
+      setProfileError(firstMessage)
+      focusFirstInvalidField(formEl, nativeErrors)
+      return
+    }
     setShowAadhaarInModal(false)
   }
 
   const handleSaveProfile = async (e) => {
     e.preventDefault()
     if (!profileModalTarget) return
+    const formEl = e.currentTarget
     setProfileError(null)
+
+    const { fieldErrors: nativeErrors, firstMessage } = collectNativeValidationErrors(formEl)
+    if (Object.keys(nativeErrors).length > 0) {
+      setProfileError(firstMessage)
+      focusFirstInvalidField(formEl, nativeErrors)
+      return
+    }
 
     // Client-side Aadhaar validation before calling RPC
     const rawAadhaar = profileForm.aadhaarNumber.trim()
     if (rawAadhaar !== '') {
       const normalized = normalizeAadhaar(rawAadhaar)
       if (!validateAadhaar(normalized)) {
-        setProfileError('Aadhaar number must be exactly 12 numeric digits.')
+        const msg = 'Aadhaar number must be exactly 12 numeric digits.'
+        setProfileError(msg)
+        focusFirstInvalidField(formEl, { aadhaarNumber: msg })
         return
       }
     }
@@ -156,7 +180,14 @@ export default function AdminStaffPage() {
       showNotification(`Profile for "${profileForm.fullName.trim()}" updated successfully.`, 'success')
       setProfileModalTarget(null)
     } catch (err) {
-      setProfileError(err.message || 'Failed to update staff profile.')
+      const msg = err.message || 'Failed to update staff profile.'
+      setProfileError(msg)
+      const matched = mapServerErrorToField(msg, [
+        { pattern: /aadhaar/i, field: 'aadhaarNumber' },
+        { pattern: /phone/i, field: 'phoneNumber' },
+        { pattern: /name/i, field: 'fullName' }
+      ])
+      focusFirstInvalidField(formEl, matched ? { [matched]: msg } : {})
     } finally {
       setIsSubmittingProfile(false)
     }
@@ -172,6 +203,7 @@ export default function AdminStaffPage() {
   const handleSavePhone = async (e) => {
     e.preventDefault()
     if (!phoneModalTarget) return
+    const formEl = e.currentTarget
     setPhoneError(null)
     setIsSubmitting(true)
     try {
@@ -179,7 +211,9 @@ export default function AdminStaffPage() {
       showNotification(`Phone number updated for "${phoneModalTarget.full_name}".`, 'success')
       setPhoneModalTarget(null)
     } catch (err) {
-      setPhoneError(err.message || 'Failed to update phone number.')
+      const msg = err.message || 'Failed to update phone number.'
+      setPhoneError(msg)
+      focusFirstInvalidField(formEl, { phoneInput: msg })
     } finally {
       setIsSubmitting(false)
     }
@@ -188,14 +222,27 @@ export default function AdminStaffPage() {
   // ── Register Staff ──────────────────────────────────────────────────────────
   const handleRegisterStaff = async (e) => {
     e.preventDefault()
+    const formEl = e.currentTarget
     setInviteError(null)
+    setInviteFieldErrors({})
+
+    const { fieldErrors: nativeErrors, firstMessage } = collectNativeValidationErrors(formEl)
+    if (Object.keys(nativeErrors).length > 0) {
+      setInviteFieldErrors(nativeErrors)
+      setInviteError(firstMessage)
+      focusFirstInvalidField(formEl, nativeErrors)
+      return
+    }
 
     // Client-side Aadhaar validation for invite form
     const rawInviteAadhaar = inviteForm.aadhaarNumber.trim()
     if (rawInviteAadhaar !== '') {
       const normalized = normalizeAadhaar(rawInviteAadhaar)
       if (!validateAadhaar(normalized)) {
-        setInviteError('Aadhaar number must be exactly 12 numeric digits.')
+        const msg = 'Aadhaar number must be exactly 12 numeric digits.'
+        setInviteFieldErrors({ aadhaarNumber: msg })
+        setInviteError(msg)
+        focusFirstInvalidField(formEl, { aadhaarNumber: msg })
         return
       }
     }
@@ -215,7 +262,16 @@ export default function AdminStaffPage() {
       setIsInviteModalOpen(false)
       setInviteForm({ authId: '', email: '', fullName: '', role: 'admin', phoneNumber: '', employeeCode: '', aadhaarNumber: '' })
     } catch (err) {
-      setInviteError(err.message || 'Failed to register staff profile.')
+      const msg = err.message || 'Failed to register staff profile.'
+      setInviteError(msg)
+      const matched = mapServerErrorToField(msg, [
+        { pattern: /aadhaar/i, field: 'aadhaarNumber' },
+        { pattern: /uuid|auth|user.?id/i, field: 'authId' },
+        { pattern: /email/i, field: 'email' },
+        { pattern: /name/i, field: 'fullName' }
+      ])
+      setInviteFieldErrors(matched ? { [matched]: msg } : {})
+      focusFirstInvalidField(formEl, matched ? { [matched]: msg } : {})
     } finally {
       setIsRegistering(false)
     }
@@ -1147,7 +1203,7 @@ export default function AdminStaffPage() {
                   </div>
                 )}
 
-                <form onSubmit={handleRegisterStaff} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <form onSubmit={handleRegisterStaff} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                       <label
@@ -1164,6 +1220,7 @@ export default function AdminStaffPage() {
                               ...prev,
                               authId: 'demo-usr-' + Math.random().toString(36).slice(2, 10)
                             }))
+                            setInviteFieldErrors((prev) => ({ ...prev, authId: undefined }))
                           }}
                           style={{
                             border: 'none',
@@ -1180,12 +1237,19 @@ export default function AdminStaffPage() {
                     </div>
                     <input
                       id="invite-auth-id"
+                      data-field="authId"
                       type="text"
-                      className="admin-form-input"
+                      className={`admin-form-input ${inviteFieldErrors.authId ? 'ars-field-invalid' : ''}`}
                       placeholder="e.g. 12345678-abcd-1234-abcd-1234567890ab"
                       value={inviteForm.authId}
-                      onChange={(e) => setInviteForm({ ...inviteForm, authId: e.target.value })}
+                      onChange={(e) => {
+                        setInviteForm({ ...inviteForm, authId: e.target.value })
+                        if (inviteFieldErrors.authId) {
+                          setInviteFieldErrors((prev) => ({ ...prev, authId: undefined }))
+                        }
+                      }}
                       required
+                      aria-invalid={inviteFieldErrors.authId ? 'true' : undefined}
                       disabled={isRegistering}
                       style={{ fontFamily: 'monospace', fontSize: '0.88rem' }}
                     />
@@ -1282,6 +1346,7 @@ export default function AdminStaffPage() {
                     </label>
                     <input
                       id="invite-aadhaar"
+                      data-field="aadhaarNumber"
                       type="text"
                       inputMode="numeric"
                       className="admin-form-input"
@@ -1424,7 +1489,17 @@ export default function AdminStaffPage() {
                       className="btn-secondary"
                       onClick={() => {
                         setIsInviteModalOpen(false)
-                        setInviteError(null)
+                        const formEl = e.currentTarget
+    setInviteError(null)
+    setInviteFieldErrors({})
+
+    const { fieldErrors: nativeErrors, firstMessage } = collectNativeValidationErrors(formEl)
+    if (Object.keys(nativeErrors).length > 0) {
+      setInviteFieldErrors(nativeErrors)
+      setInviteError(firstMessage)
+      focusFirstInvalidField(formEl, nativeErrors)
+      return
+    }
                       }}
                       disabled={isRegistering}
                     >
@@ -1480,7 +1555,7 @@ export default function AdminStaffPage() {
               </button>
             </div>
 
-            <form onSubmit={handleConfirmRoleChange}>
+            <form onSubmit={handleConfirmRoleChange} noValidate>
               <div className="admin-modal-body">
                 <p style={{ margin: 0, fontSize: '0.9rem', color: '#475569' }}>
                   Assign an authorized role for <strong>{roleModalTarget.full_name}</strong> (
@@ -1805,7 +1880,7 @@ export default function AdminStaffPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSavePhone}>
+            <form onSubmit={handleSavePhone} noValidate>
               <div className="admin-modal-body" style={{ padding: '16px 20px' }}>
                 <p style={{ margin: '0 0 14px 0', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
                   This mobile number will be used when dispatching assigned service/repair jobs to this engineer via WhatsApp.
@@ -1817,6 +1892,7 @@ export default function AdminStaffPage() {
                   </label>
                   <input
                     id="staff-phone-input"
+                    data-field="phoneInput"
                     type="tel"
                     className="admin-form-input"
                     placeholder="e.g. +919876543210 or 9876543210"
@@ -1910,6 +1986,7 @@ export default function AdminStaffPage() {
 
             <form
               onSubmit={handleSaveProfile}
+              noValidate
               style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, overflow: 'hidden' }}
             >
               <div
@@ -2090,6 +2167,7 @@ export default function AdminStaffPage() {
 
                     <input
                       id="profile-aadhaar"
+                      data-field="aadhaarNumber"
                       type={showAadhaarInModal ? 'text' : 'password'}
                       inputMode="numeric"
                       className="admin-form-input"

@@ -5,6 +5,7 @@ import { useAdminData } from '../../context/adminDataContext'
 import { supabase } from '../../lib/supabase'
 import { VALID_AVAILABILITY_STATUSES } from '../../data/productTemplate'
 import { getSpecTemplate, normalizeSpecKey, resolveSpecCategory } from '../../data/specSchemas'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -453,7 +454,7 @@ export default function AdminProductsPage() {
     }
 
     setFormErrors(errors)
-    return Object.keys(errors).length === 0
+    return errors
   }
 
   // Handle Form Submit (Add or Edit)
@@ -466,7 +467,9 @@ export default function AdminProductsPage() {
       return
     }
 
-    if (!validateForm()) {
+    const errors = validateForm()
+    if (Object.keys(errors).length > 0) {
+      focusFirstInvalidField(e.currentTarget, errors)
       return
     }
 
@@ -1313,7 +1316,7 @@ export default function AdminProductsPage() {
               </button>
             </div>
 
-            <form onSubmit={handleSaveProduct} className="admin-modal-body">
+            <form onSubmit={handleSaveProduct} className="admin-modal-body" noValidate>
               <fieldset
                 disabled={isReadOnlyView || !isSuperadmin}
                 style={{ border: 'none', margin: 0, padding: 0 }}
@@ -1363,10 +1366,15 @@ export default function AdminProductsPage() {
                   <input
                     id="form-prod-name"
                     type="text"
-                    className={`form-input ${formErrors.name ? 'input-error' : ''}`}
+                    data-field="name"
+                    className={`form-input ${formErrors.name ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. Dell Latitude 3440 Laptop or 4K ColorVu Dome Camera"
                     value={formData.name}
-                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, name: e.target.value })
+                      if (formErrors.name) setFormErrors((prev) => ({ ...prev, name: null }))
+                    }}
+                    aria-invalid={formErrors.name ? 'true' : undefined}
                   />
                   {formErrors.name && (
                     <span className="form-field-error">{formErrors.name}</span>
@@ -1379,9 +1387,14 @@ export default function AdminProductsPage() {
                   </label>
                   <select
                     id="form-prod-cat"
-                    className={`form-select ${formErrors.category_id ? 'input-error' : ''}`}
+                    data-field="category_id"
+                    className={`form-select ${formErrors.category_id ? 'input-error ars-field-invalid' : ''}`}
                     value={formData.category_id}
-                    onChange={(e) => setFormData({ ...formData, category_id: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, category_id: e.target.value })
+                      if (formErrors.category_id) setFormErrors((prev) => ({ ...prev, category_id: null }))
+                    }}
+                    aria-invalid={formErrors.category_id ? 'true' : undefined}
                   >
                     {categories
                       .filter((cat) => cat.is_active !== false || (editingProduct && (cat.slug === formData.category_id || cat.id === formData.category_id)))
@@ -1406,10 +1419,15 @@ export default function AdminProductsPage() {
                   <input
                     id="form-prod-brand"
                     type="text"
-                    className={`form-input ${formErrors.brand ? 'input-error' : ''}`}
+                    data-field="brand"
+                    className={`form-input ${formErrors.brand ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. Dell, HP, Hikvision"
                     value={formData.brand}
-                    onChange={(e) => setFormData({ ...formData, brand: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, brand: e.target.value })
+                      if (formErrors.brand) setFormErrors((prev) => ({ ...prev, brand: null }))
+                    }}
+                    aria-invalid={formErrors.brand ? 'true' : undefined}
                   />
                   {formErrors.brand && (
                     <span className="form-field-error">{formErrors.brand}</span>
@@ -1423,10 +1441,15 @@ export default function AdminProductsPage() {
                   <input
                     id="form-prod-model"
                     type="text"
-                    className={`form-input ${formErrors.model ? 'input-error' : ''}`}
+                    data-field="model"
+                    className={`form-input ${formErrors.model ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. Latitude 3440"
                     value={formData.model}
-                    onChange={(e) => setFormData({ ...formData, model: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, model: e.target.value })
+                      if (formErrors.model) setFormErrors((prev) => ({ ...prev, model: null }))
+                    }}
+                    aria-invalid={formErrors.model ? 'true' : undefined}
                   />
                   {formErrors.model && (
                     <span className="form-field-error">{formErrors.model}</span>
@@ -1459,10 +1482,15 @@ export default function AdminProductsPage() {
                     type="number"
                     min="0"
                     step="0.01"
-                    className={`form-input ${formErrors.price ? 'input-error' : ''}`}
+                    data-field="price"
+                    className={`form-input ${formErrors.price ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. 54500 (leave empty for custom quote)"
                     value={formData.price}
-                    onChange={(e) => setFormData({ ...formData, price: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, price: e.target.value })
+                      if (formErrors.price) setFormErrors((prev) => ({ ...prev, price: null }))
+                    }}
+                    aria-invalid={formErrors.price ? 'true' : undefined}
                   />
                   <span className="form-field-hint">
                     Public customer price. Leave blank or 0 to display &ldquo;Not set (Custom Quote)&rdquo;.
@@ -1481,10 +1509,15 @@ export default function AdminProductsPage() {
                     type="number"
                     min="0"
                     step="0.01"
-                    className={`form-input ${formErrors.cost_price ? 'input-error' : ''}`}
+                    data-field="cost_price"
+                    className={`form-input ${formErrors.cost_price ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. 46200"
                     value={formData.cost_price}
-                    onChange={(e) => setFormData({ ...formData, cost_price: e.target.value })}
+                    onChange={(e) => {
+                      setFormData({ ...formData, cost_price: e.target.value })
+                      if (formErrors.cost_price) setFormErrors((prev) => ({ ...prev, cost_price: null }))
+                    }}
+                    aria-invalid={formErrors.cost_price ? 'true' : undefined}
                   />
                   <span className="form-field-hint">
                     Strictly confidential. Never returned to customer-facing APIs or browsers.
@@ -1506,11 +1539,14 @@ export default function AdminProductsPage() {
                     type="number"
                     min="0"
                     step="1"
-                    className={`form-input ${formErrors.stock_quantity ? 'input-error' : ''}`}
+                    data-field="stock_quantity"
+                    className={`form-input ${formErrors.stock_quantity ? 'input-error ars-field-invalid' : ''}`}
                     value={formData.stock_quantity}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setFormData({ ...formData, stock_quantity: e.target.value })
-                    }
+                      if (formErrors.stock_quantity) setFormErrors((prev) => ({ ...prev, stock_quantity: null }))
+                    }}
+                    aria-invalid={formErrors.stock_quantity ? 'true' : undefined}
                   />
                   {formErrors.stock_quantity && (
                     <span className="form-field-error">{formErrors.stock_quantity}</span>
@@ -1526,11 +1562,14 @@ export default function AdminProductsPage() {
                     type="number"
                     min="0"
                     step="1"
-                    className={`form-input ${formErrors.min_stock_alert ? 'input-error' : ''}`}
+                    data-field="min_stock_alert"
+                    className={`form-input ${formErrors.min_stock_alert ? 'input-error ars-field-invalid' : ''}`}
                     value={formData.min_stock_alert}
-                    onChange={(e) =>
+                    onChange={(e) => {
                       setFormData({ ...formData, min_stock_alert: e.target.value })
-                    }
+                      if (formErrors.min_stock_alert) setFormErrors((prev) => ({ ...prev, min_stock_alert: null }))
+                    }}
+                    aria-invalid={formErrors.min_stock_alert ? 'true' : undefined}
                   />
                   {formErrors.min_stock_alert && (
                     <span className="form-field-error">{formErrors.min_stock_alert}</span>
@@ -1572,11 +1611,16 @@ export default function AdminProductsPage() {
                 <textarea
                   id="form-prod-short-description"
                   rows="2"
-                  className={`form-textarea ${formErrors.short_description ? 'input-error' : ''}`}
+                  data-field="short_description"
+                  className={`form-textarea ${formErrors.short_description ? 'input-error ars-field-invalid' : ''}`}
                   maxLength={360}
                   placeholder="What this product is, its main purpose and its key benefit. Do not invent specifications."
                   value={formData.short_description}
-                  onChange={(e) => setFormData({ ...formData, short_description: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, short_description: e.target.value })
+                    if (formErrors.short_description) setFormErrors((prev) => ({ ...prev, short_description: null }))
+                  }}
+                  aria-invalid={formErrors.short_description ? 'true' : undefined}
                 ></textarea>
                 <span className="form-field-hint">
                   This replaces generic availability text on the product page. Keep it concise and product-specific.
@@ -1594,10 +1638,15 @@ export default function AdminProductsPage() {
                 <textarea
                   id="form-prod-description"
                   rows="4"
-                  className={`form-textarea ${formErrors.description ? 'input-error' : ''}`}
+                  data-field="description"
+                  className={`form-textarea ${formErrors.description ? 'input-error ars-field-invalid' : ''}`}
                   placeholder="Write a product-specific overview: what it is, who it suits and the configuration that is confirmed at order."
                   value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, description: e.target.value })
+                    if (formErrors.description) setFormErrors((prev) => ({ ...prev, description: null }))
+                  }}
+                  aria-invalid={formErrors.description ? 'true' : undefined}
                 ></textarea>
                 {formErrors.description && (
                   <span className="form-field-error">{formErrors.description}</span>
@@ -1611,12 +1660,17 @@ export default function AdminProductsPage() {
                 <textarea
                   id="form-prod-key-features"
                   rows="6"
-                  className={`form-textarea ${formErrors.key_features_text ? 'input-error' : ''}`}
+                  data-field="key_features_text"
+                  className={`form-textarea ${formErrors.key_features_text ? 'input-error ars-field-invalid' : ''}`}
                   placeholder={
                     'Dell Latitude commercial business laptop family\nDurable chassis intended for daily office and field use\nSolid-state storage for fast boot and application loading'
                   }
                   value={formData.key_features_text}
-                  onChange={(e) => setFormData({ ...formData, key_features_text: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, key_features_text: e.target.value })
+                    if (formErrors.key_features_text) setFormErrors((prev) => ({ ...prev, key_features_text: null }))
+                  }}
+                  aria-invalid={formErrors.key_features_text ? 'true' : undefined}
                 ></textarea>
                 {formErrors.key_features_text && (
                   <span className="form-field-error">{formErrors.key_features_text}</span>
@@ -1630,10 +1684,15 @@ export default function AdminProductsPage() {
                 <textarea
                   id="form-prod-compatibility"
                   rows="3"
-                  className={`form-textarea ${formErrors.compatibility ? 'input-error' : ''}`}
+                  data-field="compatibility"
+                  className={`form-textarea ${formErrors.compatibility ? 'input-error ars-field-invalid' : ''}`}
                   placeholder="Software, peripherals, recorders or networks this product works with, plus anything that must be confirmed with sales."
                   value={formData.compatibility}
-                  onChange={(e) => setFormData({ ...formData, compatibility: e.target.value })}
+                  onChange={(e) => {
+                    setFormData({ ...formData, compatibility: e.target.value })
+                    if (formErrors.compatibility) setFormErrors((prev) => ({ ...prev, compatibility: null }))
+                  }}
+                  aria-invalid={formErrors.compatibility ? 'true' : undefined}
                 ></textarea>
                 {formErrors.compatibility && (
                   <span className="form-field-error">{formErrors.compatibility}</span>

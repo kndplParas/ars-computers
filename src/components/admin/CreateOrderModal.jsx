@@ -3,6 +3,12 @@ import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import DuplicateCustomerSuggestionPanel from './DuplicateCustomerSuggestionPanel'
 import { aggregateCustomers } from '../../utils/customerCrmAggregator'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps,
+  mapServerErrorToField,
+  useFormValidation
+} from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -70,7 +76,14 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
   const [employeeRemarks, setEmployeeRemarks] = useState('')
   const [attachments, setAttachments] = useState([])
 
-  const [formError, setFormError] = useState(null)
+  const {
+    fieldErrors,
+    formError,
+    setFormError,
+    clearFieldError,
+    clearAllErrors,
+    handleValidationFailure
+  } = useFormValidation()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Auto-fetch products if catalog is not yet loaded in admin data
@@ -107,7 +120,7 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
     setPaymentMethod('cash')
     setEmployeeRemarks('')
     setAttachments([])
-    setFormError(null)
+    clearAllErrors()
   }
 
   const handleClose = () => {
@@ -243,41 +256,45 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    setFormError(null)
+    const formEl = e.currentTarget
+    clearAllErrors()
 
+    const errors = {}
     if (customerName.trim().length < 2) {
-      setFormError('Customer Name must be at least 2 characters.')
-      return
+      errors.customerName = 'Customer Name must be at least 2 characters.'
     }
 
     if (contactInfo.trim().length < 5) {
-      setFormError('Contact Information must be at least 5 characters (Phone or Email).')
-      return
+      errors.contactInfo = 'Contact Information must be at least 5 characters (Phone or Email).'
     }
 
     if (items.length === 0) {
-      setFormError('Order must contain at least one product.')
-      return
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i]
-      if (!it.product_name.trim() && !it.product_id) {
-        setFormError(`Item #${i + 1} requires a product selection or custom name.`)
-        return
-      }
-      if (Number(it.quantity) <= 0) {
-        setFormError(`Item #${i + 1} quantity must be at least 1.`)
-        return
-      }
-      if (Number(it.unit_price) < 0) {
-        setFormError(`Item #${i + 1} selling price cannot be negative.`)
-        return
+      errors._form = 'Order must contain at least one product.'
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (!it.product_name.trim() && !it.product_id) {
+          errors[`item_${i}_name`] = `Item #${i + 1} requires a product selection or custom name.`
+          break
+        }
+        if (Number(it.quantity) <= 0) {
+          errors[`item_${i}_qty`] = `Item #${i + 1} quantity must be at least 1.`
+          break
+        }
+        if (Number(it.unit_price) < 0) {
+          errors[`item_${i}_price`] = `Item #${i + 1} selling price cannot be negative.`
+          break
+        }
       }
     }
 
     if (numPaid > calculatedTotal) {
-      setFormError('Received amount cannot exceed the order total.')
+      errors.paidAmount = 'Received amount cannot exceed the order total.'
+    }
+
+    if (Object.keys(errors).length > 0) {
+      const firstErr = Object.values(errors)[0]
+      handleValidationFailure(formEl, errors, firstErr)
       return
     }
 
@@ -326,7 +343,18 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
       handleClose()
     } catch (err) {
       console.error('Failed to create sales order:', err)
-      setFormError(err.message || 'Failed to create sales order. Please try again.')
+      const msg = err.message || 'Failed to create sales order. Please try again.'
+      const matched = mapServerErrorToField(msg, [
+        { pattern: /customer.?name/i, field: 'customerName' },
+        { pattern: /contact/i, field: 'contactInfo' },
+        { pattern: /paid|received|exceed/i, field: 'paidAmount' }
+      ])
+      if (matched) {
+        handleValidationFailure(formEl, { [matched]: msg }, msg)
+      } else {
+        setFormError(msg)
+        focusFirstInvalidField(formEl, {})
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -373,11 +401,12 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
         </div>
 
         {/* Modal Form */}
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
           <div className="admin-modal-body" style={{ overflowY: 'auto', flex: 1, padding: '20px 24px' }}>
             {formError && (
               <div
-                className="admin-banner-disclaimer"
+                className="admin-banner-disclaimer ars-form-error-banner"
+                role="alert"
                 style={{ borderColor: '#ef4444', color: '#b91c1c', background: '#fee2e2', marginBottom: '16px' }}
               >
                 <strong>Error:</strong> {formError}
@@ -393,13 +422,23 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                 <input
                   id="order-cust-name"
                   type="text"
-                  className="form-input"
+                  data-field="customerName"
+                  className={`form-input ${fieldErrors.customerName ? 'ars-field-invalid' : ''}`}
                   placeholder="e.g. Ramesh Verma or ABC Enterprises"
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value)
+                    clearFieldError('customerName')
+                  }}
                   required
                   disabled={isSubmitting}
+                  {...getFieldAccessibilityProps('customerName', fieldErrors.customerName, 'create-order')}
                 />
+                {fieldErrors.customerName && (
+                  <p id="create-order-customerName-error" className="ars-field-error" role="alert">
+                    {fieldErrors.customerName}
+                  </p>
+                )}
               </div>
 
               <div className="form-group">
@@ -409,13 +448,23 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                 <input
                   id="order-cust-contact"
                   type="text"
-                  className="form-input"
+                  data-field="contactInfo"
+                  className={`form-input ${fieldErrors.contactInfo ? 'ars-field-invalid' : ''}`}
                   placeholder="e.g. +91 9876543210 or customer@domain.com"
                   value={contactInfo}
-                  onChange={(e) => setContactInfo(e.target.value)}
+                  onChange={(e) => {
+                    setContactInfo(e.target.value)
+                    clearFieldError('contactInfo')
+                  }}
                   required
                   disabled={isSubmitting}
+                  {...getFieldAccessibilityProps('contactInfo', fieldErrors.contactInfo, 'create-order')}
                 />
+                {fieldErrors.contactInfo && (
+                  <p id="create-order-contactInfo-error" className="ars-field-error" role="alert">
+                    {fieldErrors.contactInfo}
+                  </p>
+                )}
               </div>
 
               <div className="form-group">
@@ -578,10 +627,15 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                                 type="text"
                                 className="form-input"
                                 placeholder="Enter custom item name / specifications..."
+                                data-field={`item_${idx}_name`}
                                 value={it.product_name}
-                                onChange={(e) => handleItemChange(idx, 'product_name', e.target.value)}
+                                onChange={(e) => {
+                                  handleItemChange(idx, 'product_name', e.target.value)
+                                  clearFieldError(`item_${idx}_name`)
+                                }}
                                 disabled={isSubmitting}
                                 style={{ fontSize: '12px', padding: '6px 8px' }}
+                                aria-invalid={fieldErrors[`item_${idx}_name`] ? 'true' : undefined}
                               />
                             )}
                           </td>
@@ -589,12 +643,17 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                             <input
                               type="number"
                               min="1"
-                              className="form-input"
+                              data-field={`item_${idx}_qty`}
+                              className={`form-input ${fieldErrors[`item_${idx}_qty`] ? 'ars-field-invalid' : ''}`}
                               style={{ width: '70px', textAlign: 'center' }}
                               value={it.quantity}
-                              onChange={(e) => handleItemChange(idx, 'quantity', e.target.value)}
+                              onChange={(e) => {
+                                handleItemChange(idx, 'quantity', e.target.value)
+                                clearFieldError(`item_${idx}_qty`)
+                              }}
                               disabled={isSubmitting}
                               required
+                              aria-invalid={fieldErrors[`item_${idx}_qty`] ? 'true' : undefined}
                             />
                           </td>
                           <td style={{ padding: '8px 12px', textAlign: 'right' }}>
@@ -602,12 +661,17 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                               type="number"
                               min="0"
                               step="0.01"
-                              className="form-input"
+                              data-field={`item_${idx}_price`}
+                              className={`form-input ${fieldErrors[`item_${idx}_price`] ? 'ars-field-invalid' : ''}`}
                               style={{ width: '100px', textAlign: 'right' }}
                               value={it.unit_price}
-                              onChange={(e) => handleItemChange(idx, 'unit_price', e.target.value)}
+                              onChange={(e) => {
+                                handleItemChange(idx, 'unit_price', e.target.value)
+                                clearFieldError(`item_${idx}_price`)
+                              }}
                               disabled={isSubmitting}
                               required
+                              aria-invalid={fieldErrors[`item_${idx}_price`] ? 'true' : undefined}
                             />
                           </td>
                           <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 600, color: '#0f172a' }}>
@@ -806,11 +870,21 @@ export default function CreateOrderModal({ isOpen, onClose, onOrderCreated }) {
                     min="0"
                     max={calculatedTotal}
                     step="0.01"
-                    className="form-input"
+                    data-field="paidAmount"
+                    className={`form-input ${fieldErrors.paidAmount ? 'ars-field-invalid' : ''}`}
                     value={paidAmount}
-                    onChange={(e) => setPaidAmount(e.target.value)}
+                    onChange={(e) => {
+                      setPaidAmount(e.target.value)
+                      clearFieldError('paidAmount')
+                    }}
                     disabled={isSubmitting}
+                    {...getFieldAccessibilityProps('paidAmount', fieldErrors.paidAmount, 'create-order')}
                   />
+                  {fieldErrors.paidAmount && (
+                    <p id="create-order-paidAmount-error" className="ars-field-error" role="alert">
+                      {fieldErrors.paidAmount}
+                    </p>
+                  )}
                 </div>
               </div>
 

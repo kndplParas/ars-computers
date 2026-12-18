@@ -8,6 +8,7 @@ import {
 } from '../../data/mockServiceRequests'
 import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 
 function formatDateTime(isoString) {
   if (!isoString) return '—'
@@ -179,8 +180,10 @@ export default function AdminServiceRequestsPage() {
   const handleAssignTicket = async (e) => {
     e.preventDefault()
     if (!selectedTicket) return
+    const formEl = e.currentTarget
     const name = assigneeName.trim()
     if (!name) {
+      focusFirstInvalidField(formEl, { assigneeName: 'Please enter or select a technician name.' })
       alert('Please enter or select a technician name.')
       return
     }
@@ -200,12 +203,15 @@ export default function AdminServiceRequestsPage() {
   const handleUpdateStatus = async (e) => {
     e.preventDefault()
     if (!selectedTicket || !targetStatus) return
+    const formEl = e.currentTarget
     if (targetStatus === selectedTicket.status) {
+      focusFirstInvalidField(formEl, { targetStatus: 'Please choose a different status to transition.' })
       alert('Please choose a different status to transition.')
       return
     }
 
     if (targetStatus === 'resolved' && !statusReason.trim()) {
+      focusFirstInvalidField(formEl, { statusReason: 'Please provide resolution details when marking a ticket as Resolved.' })
       alert('Please provide resolution details when marking a ticket as Resolved.')
       return
     }
@@ -290,7 +296,12 @@ export default function AdminServiceRequestsPage() {
   // Add Internal Note
   const handleAddNote = async (e) => {
     e.preventDefault()
-    if (!selectedTicket || !newNoteText.trim()) return
+    if (!selectedTicket) return
+    const formEl = e.currentTarget
+    if (!newNoteText.trim()) {
+      focusFirstInvalidField(formEl, { newNoteText: 'Please enter a note before posting.' })
+      return
+    }
     setIsAddingNote(true)
     try {
       await addServiceTicketNote(selectedTicket.id, newNoteText.trim())
@@ -306,8 +317,10 @@ export default function AdminServiceRequestsPage() {
   const handleConfirmReopen = async (e) => {
     e.preventDefault()
     if (!selectedTicket) return
+    const formEl = e.currentTarget
     const reason = reopenReasonText.trim()
     if (reason.length < 5) {
+      focusFirstInvalidField(formEl, { reopenReasonText: 'Please provide a meaningful reason for reopening this ticket (at least 5 characters).' })
       alert('Please provide a meaningful reason for reopening this ticket (at least 5 characters).')
       return
     }
@@ -736,12 +749,13 @@ export default function AdminServiceRequestsPage() {
                       
                       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginTop: '12px' }}>
                         {/* Assign Tech Form */}
-                        <form onSubmit={handleAssignTicket} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <form onSubmit={handleAssignTicket} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#475569' }}>
                             Assigned Technician:
                           </label>
                           <input
                             type="text"
+                            data-field="assigneeName"
                             placeholder="e.g. Ramesh Kumar (Lead Engineer)"
                             value={assigneeName}
                             onChange={(e) => setAssigneeName(e.target.value)}
@@ -775,11 +789,12 @@ export default function AdminServiceRequestsPage() {
                         </form>
 
                         {/* Status Transition Form */}
-                        <form onSubmit={handleUpdateStatus} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <form onSubmit={handleUpdateStatus} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                           <label style={{ fontSize: '0.82rem', fontWeight: 600, color: '#475569' }}>
                             Transition Ticket Status:
                           </label>
                           <select
+                            data-field="targetStatus"
                             value={targetStatus}
                             onChange={(e) => setTargetStatus(e.target.value)}
                             style={{
@@ -797,6 +812,7 @@ export default function AdminServiceRequestsPage() {
                           </select>
                           <input
                             type="text"
+                            data-field="statusReason"
                             placeholder="Transition comment / reason..."
                             value={statusReason}
                             onChange={(e) => setStatusReason(e.target.value)}
@@ -1016,7 +1032,7 @@ export default function AdminServiceRequestsPage() {
 
                 {/* 2. TECHNICAL & PARTS TAB */}
                 {activeDrawerTab === 'technical' && (
-                  <form onSubmit={handleSaveTechDetails} style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                  <form onSubmit={handleSaveTechDetails} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
                     <div className="drawer-section-card">
                       <h4 className="drawer-section-title">Technician Findings &amp; Work Report</h4>
 
@@ -1200,9 +1216,10 @@ export default function AdminServiceRequestsPage() {
                     </p>
 
                     {/* Compose note */}
-                    <form onSubmit={handleAddNote} style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '24px' }}>
+                    <form onSubmit={handleAddNote} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '24px' }}>
                       <textarea
                         rows="3"
+                        data-field="newNoteText"
                         placeholder="Add private note, procurement update, customer callback log..."
                         value={newNoteText}
                         onChange={(e) => setNewNoteText(e.target.value)}
@@ -1365,11 +1382,12 @@ export default function AdminServiceRequestsPage() {
                 Superadmin privilege: Reopening this ticket will transition its status back to <strong>In Progress</strong> and append an immutable audit log entry.
               </p>
 
-              <form onSubmit={handleConfirmReopen} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+              <form onSubmit={handleConfirmReopen} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 <div className="service-field-group">
                   <label>Mandatory Reopening Justification:</label>
                   <textarea
                     rows="3"
+                    data-field="reopenReasonText"
                     placeholder="e.g. Customer reported recurrence of camera disconnection after 24 hours..."
                     value={reopenReasonText}
                     onChange={(e) => setReopenReasonText(e.target.value)}

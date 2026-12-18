@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
+import { focusFirstInvalidField, getFieldAccessibilityProps } from '../../utils/formValidation'
 import {
   canCreateBillingDocuments,
   createEmptyBillingItemRow,
@@ -210,10 +211,12 @@ export default function CreateInvoiceChallanModal({
       client_token: clientTokenRef.current
     }
 
+    const formEl = e.currentTarget
     const check = validateBillingDocumentInput(payload)
     if (!check.valid) {
       setFieldErrors(check.errors)
       setFormError(Object.values(check.errors)[0] || 'Please check the highlighted fields.')
+      focusFirstInvalidField(formEl, check.errors)
       return
     }
 
@@ -301,7 +304,7 @@ export default function CreateInvoiceChallanModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           {/* 1. Document Type & Creation Mode */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '14px', marginBottom: '16px' }}>
             <div style={{ padding: '12px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px' }}>
@@ -407,8 +410,12 @@ export default function CreateInvoiceChallanModal({
                   id="billing-enquiry-select"
                   className="admin-select"
                   value={selectedEnquiryId}
-                  onChange={(e) => setSelectedEnquiryId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedEnquiryId(e.target.value)
+                    if (fieldErrors.enquiry_id) setFieldErrors((prev) => ({ ...prev, enquiry_id: undefined }))
+                  }}
                   style={{ width: '100%', height: '38px', background: '#ffffff', borderColor: fieldErrors.enquiry_id ? '#ef4444' : undefined }}
+                  {...getFieldAccessibilityProps('enquiry_id', fieldErrors.enquiry_id, 'billing-enquiry-select')}
                 >
                   <option value="">-- Select Enquiry --</option>
                   {filteredEnquiries.map((enq) => (
@@ -492,10 +499,17 @@ export default function CreateInvoiceChallanModal({
                   type="text"
                   className="admin-input"
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value)
+                    if (fieldErrors.customer_name) setFieldErrors((prev) => ({ ...prev, customer_name: undefined }))
+                  }}
                   placeholder="Customer full name"
                   style={{ width: '100%', height: '36px', borderColor: fieldErrors.customer_name ? '#ef4444' : undefined }}
+                  {...getFieldAccessibilityProps('customer_name', fieldErrors.customer_name, 'billing-customer-name')}
                 />
+                {fieldErrors.customer_name && (
+                  <span id="billing-customer-name-error" className="ars-field-error" role="alert">{fieldErrors.customer_name}</span>
+                )}
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>

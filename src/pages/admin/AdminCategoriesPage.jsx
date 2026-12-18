@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react'
 import AdminLayout from '../../components/admin/AdminLayout'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -256,7 +257,7 @@ export default function AdminCategoriesPage() {
     }
 
     setFormErrors(errors)
-    return Object.keys(errors).length === 0
+    return errors
   }
 
   const handleSaveCategory = async (e) => {
@@ -269,7 +270,11 @@ export default function AdminCategoriesPage() {
       return
     }
 
-    if (!validateCategoryForm()) return
+    const errors = validateCategoryForm()
+    if (Object.keys(errors).length > 0) {
+      focusFirstInvalidField(e.currentTarget, errors)
+      return
+    }
 
     const normalizedSlug = formData.slug.trim().toLowerCase()
     const trimmedTitle = formData.title.trim()
@@ -815,10 +820,12 @@ export default function AdminCategoriesPage() {
                     <input
                       id="cat-name-input"
                       type="text"
-                      className={`modal-input ${formErrors.title ? 'input-error' : ''}`}
+                      data-field="title"
+                      className={`modal-input ${formErrors.title ? 'input-error ars-field-invalid' : ''}`}
                       placeholder="e.g. Network Switches &amp; Routers"
                       value={formData.title}
                       onChange={handleTitleChange}
+                      aria-invalid={formErrors.title ? 'true' : undefined}
                       required
                     />
                     {formErrors.title && (
@@ -850,10 +857,12 @@ export default function AdminCategoriesPage() {
                   <input
                     id="cat-slug-input"
                     type="text"
-                    className={`modal-input ${formErrors.slug ? 'input-error' : ''}`}
+                    data-field="slug"
+                    className={`modal-input ${formErrors.slug ? 'input-error ars-field-invalid' : ''}`}
                     placeholder="e.g. network-switches-routers"
                     value={formData.slug}
                     onChange={handleSlugChange}
+                    aria-invalid={formErrors.slug ? 'true' : undefined}
                     required
                   />
                   {formErrors.slug ? (

@@ -10,6 +10,11 @@ import {
   getTodayISTDateString,
   validateBillingPaymentInput
 } from '../../utils/invoiceChallanHelper'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps,
+  useFormValidation
+} from '../../utils/formValidation'
 
 export default function ReceiveInvoicePaymentModal({
   documentRecord,
@@ -26,7 +31,14 @@ export default function ReceiveInvoicePaymentModal({
   const [paymentMode, setPaymentMode] = useState('Cash')
   const [referenceNumber, setReferenceNumber] = useState('')
   const [notes, setNotes] = useState('')
-  const [formError, setFormError] = useState(null)
+  const {
+    fieldErrors,
+    formError,
+    setFormError,
+    clearFieldError,
+    clearAllErrors,
+    handleValidationFailure
+  } = useFormValidation()
   const [isConfirming, setIsConfirming] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const clientTokenRef = useRef(generateBillingClientToken())
@@ -45,7 +57,7 @@ export default function ReceiveInvoicePaymentModal({
     setPaymentMode('Cash')
     setReferenceNumber('')
     setNotes('')
-    setFormError(null)
+    clearAllErrors()
     setIsConfirming(false)
     setIsSubmitting(false)
   }, [isOpen, documentRecord?.id])
@@ -67,6 +79,7 @@ export default function ReceiveInvoicePaymentModal({
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (isSubmitting) return
+    const formEl = e.currentTarget
 
     const check = validateBillingPaymentInput({
       amount,
@@ -77,7 +90,8 @@ export default function ReceiveInvoicePaymentModal({
       notes
     })
     if (!check.valid) {
-      setFormError(Object.values(check.errors)[0] || 'Please fix the payment details.')
+      const firstMsg = Object.values(check.errors)[0] || 'Please fix the payment details.'
+      handleValidationFailure(formEl, check.errors, firstMsg)
       return
     }
 
@@ -108,6 +122,7 @@ export default function ReceiveInvoicePaymentModal({
     } catch (err) {
       setIsConfirming(false)
       setFormError(err?.message || 'Failed to record payment.')
+      focusFirstInvalidField(formEl, {})
       setIsSubmitting(false)
       return
     }
@@ -197,7 +212,7 @@ export default function ReceiveInvoicePaymentModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
               <label htmlFor="billing-pay-amount" style={{ fontSize: '0.8rem', fontWeight: 700, color: '#334155' }}>
@@ -219,12 +234,22 @@ export default function ReceiveInvoicePaymentModal({
               min="0.01"
               max={summary.remaining_balance}
               step="0.01"
-              className="admin-input"
+              data-field="amount"
+              className={`admin-input ${fieldErrors.amount ? 'ars-field-invalid' : ''}`}
               value={amount}
-              onChange={(e) => setAmount(e.target.value)}
+              onChange={(e) => {
+                setAmount(e.target.value)
+                clearFieldError('amount')
+              }}
               placeholder="Enter partial or full amount"
               style={{ width: '100%', height: '38px' }}
+              {...getFieldAccessibilityProps('amount', fieldErrors.amount, 'billing-pay')}
             />
+            {fieldErrors.amount && (
+              <p id="billing-pay-amount-error" className="ars-field-error" role="alert">
+                {fieldErrors.amount}
+              </p>
+            )}
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
@@ -235,10 +260,16 @@ export default function ReceiveInvoicePaymentModal({
               <input
                 id="billing-pay-date"
                 type="date"
-                className="admin-input"
+                data-field="paymentDate"
+                className={`admin-input ${fieldErrors.paymentDate || fieldErrors.payment_date ? 'ars-field-invalid' : ''}`}
                 value={paymentDate}
-                onChange={(e) => setPaymentDate(e.target.value)}
+                onChange={(e) => {
+                  setPaymentDate(e.target.value)
+                  clearFieldError('paymentDate')
+                  clearFieldError('payment_date')
+                }}
                 style={{ width: '100%', height: '38px' }}
+                {...getFieldAccessibilityProps('paymentDate', fieldErrors.paymentDate || fieldErrors.payment_date, 'billing-pay')}
               />
             </div>
 
@@ -248,10 +279,16 @@ export default function ReceiveInvoicePaymentModal({
               </label>
               <select
                 id="billing-pay-mode"
-                className="admin-select"
+                data-field="paymentMode"
+                className={`admin-select ${fieldErrors.paymentMode || fieldErrors.payment_mode ? 'ars-field-invalid' : ''}`}
                 value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
+                onChange={(e) => {
+                  setPaymentMode(e.target.value)
+                  clearFieldError('paymentMode')
+                  clearFieldError('payment_mode')
+                }}
                 style={{ width: '100%', height: '38px' }}
+                {...getFieldAccessibilityProps('paymentMode', fieldErrors.paymentMode || fieldErrors.payment_mode, 'billing-pay')}
               >
                 {BILLING_PAYMENT_MODES.map((m) => (
                   <option key={m} value={m}>{m}</option>

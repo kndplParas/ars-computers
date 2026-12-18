@@ -9,6 +9,12 @@ import {
   validateReceivedItemRows,
   generateReceivedItemsClientToken
 } from '../../utils/enquiryReceivedItemsHelper'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps,
+  mapServerErrorToField,
+  useFormValidation
+} from '../../utils/formValidation'
 import ReceivedItemNameSelector from '../common/ReceivedItemNameSelector'
 import {
   SERVICE_CATEGORIES,
@@ -102,7 +108,14 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
   const [attachmentPreview, setAttachmentPreview] = useState(null)
 
   // UI state
-  const [formError, setFormError] = useState(null)
+  const {
+    fieldErrors,
+    formError,
+    setFormError,
+    clearFieldError,
+    clearAllErrors,
+    handleValidationFailure
+  } = useFormValidation()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   const isCctvCategory = ['CCTV Camera', 'DVR/NVR', 'CCTV Complete System'].includes(categoryInterest)
@@ -173,9 +186,9 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
     setAttachmentFile(null)
     setAttachmentPreview(null)
     if (fileInputRef.current) fileInputRef.current.value = ''
-    setFormError(null)
+    clearAllErrors()
     setIsSubmitting(false)
-  }, [])
+  }, [clearAllErrors])
 
   const handleClose = useCallback(() => {
     resetForm()
@@ -252,47 +265,53 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    setFormError(null)
+    const formEl = e.currentTarget
+    clearAllErrors()
 
     if (isInventoryStaff) {
       setFormError('Access Denied: Inventory Staff is restricted from creating customer enquiries.')
       return
     }
 
+    const errors = {}
     const cleanName = customerName.trim()
     if (!cleanName || cleanName.length < 2) {
-      setFormError('Please enter a valid customer full name (minimum 2 characters).')
-      return
+      errors.customer_name = 'Please enter a valid customer full name (minimum 2 characters).'
     }
 
     const normPhone = normalizeIndianPhone10Digit(mobileNumber)
     if (!normPhone) {
-      setFormError('Please enter a valid 10-digit Indian mobile number (e.g. 9876543210).')
-      return
+      errors.mobile_number = 'Please enter a valid 10-digit Indian mobile number (e.g. 9876543210).'
     }
 
     const cleanEmail = email.trim().toLowerCase()
     const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
     if (cleanEmail && !emailPattern.test(cleanEmail)) {
-      setFormError('Please enter a valid email address (e.g. rajesh@company.com) or leave it blank.')
-      return
+      errors.email = 'Please enter a valid email address (e.g. rajesh@company.com) or leave it blank.'
     }
 
     const cleanMessage = message.trim()
     if (!cleanMessage || cleanMessage.length < 5) {
-      setFormError('Please provide details of the customer enquiry or hardware requirement (minimum 5 characters).')
-      return
+      errors.problem_description = 'Please provide details of the customer enquiry or hardware requirement (minimum 5 characters).'
     }
 
     if (serviceLocation === 'On-site' && (!siteAddress || siteAddress.trim().length < 5)) {
-      setFormError('Please provide your complete site address for on-site engineer visit.')
+      errors.site_address = 'Please provide your complete site address for on-site engineer visit.'
+    }
+
+    if (Object.keys(errors).length > 0) {
+      handleValidationFailure(formEl, errors, Object.values(errors)[0])
       return
     }
 
     const riValidation = validateReceivedItemRows(receivedItems)
     if (!riValidation.valid) {
       setReceivedItemErrors(riValidation.rowErrors || [])
-      setFormError(riValidation.formError || 'Please fix the highlighted fields in Items Received from Customer.')
+      handleValidationFailure(
+        formEl,
+        { received_items: riValidation.formError || 'Please fix the highlighted fields in Items Received from Customer.' },
+        riValidation.formError || 'Please fix the highlighted fields in Items Received from Customer.'
+      )
       return
     }
 
@@ -440,7 +459,20 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
       handleClose()
     } catch (err) {
       console.error('Failed to create enquiry:', err)
-      setFormError(err.message || 'An error occurred while logging the enquiry.')
+      const msg = err.message || 'An error occurred while logging the enquiry.'
+      const matched = mapServerErrorToField(msg, [
+        { pattern: /mobile|phone/i, field: 'mobile_number' },
+        { pattern: /email/i, field: 'email' },
+        { pattern: /name/i, field: 'customer_name' },
+        { pattern: /address/i, field: 'site_address' },
+        { pattern: /description|problem|message/i, field: 'problem_description' }
+      ])
+      if (matched) {
+        handleValidationFailure(formEl, { [matched]: msg }, msg)
+      } else {
+        setFormError(msg)
+        focusFirstInvalidField(formEl, {})
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -582,15 +614,25 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                   <input
                     id="sr-customer-name"
                     type="text"
-                    className="admin-input"
+                    data-field="customer_name"
+                    className={`admin-input ${fieldErrors.customer_name ? 'ars-field-invalid' : ''}`}
                     name="customer_name"
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
+                    onChange={(e) => {
+                      setCustomerName(e.target.value)
+                      clearFieldError('customer_name')
+                    }}
                     placeholder="e.g. Rajesh Sharma"
                     required
                     disabled={isSubmitting || isInventoryStaff}
                     style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                    {...getFieldAccessibilityProps('customer_name', fieldErrors.customer_name, 'admin-sr')}
                   />
+                  {fieldErrors.customer_name && (
+                    <p id="admin-sr-customer_name-error" className="ars-field-error" role="alert">
+                      {fieldErrors.customer_name}
+                    </p>
+                  )}
                 </div>
 
                 <div className="service-field-group">
@@ -600,15 +642,25 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                   <input
                     id="sr-mobile-number"
                     type="tel"
-                    className="admin-input"
+                    data-field="mobile_number"
+                    className={`admin-input ${fieldErrors.mobile_number ? 'ars-field-invalid' : ''}`}
                     name="mobile_number"
                     value={mobileNumber}
-                    onChange={(e) => setMobileNumber(e.target.value)}
+                    onChange={(e) => {
+                      setMobileNumber(e.target.value)
+                      clearFieldError('mobile_number')
+                    }}
                     placeholder="e.g. +91 98765 43210"
                     required
                     disabled={isSubmitting || isInventoryStaff}
                     style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                    {...getFieldAccessibilityProps('mobile_number', fieldErrors.mobile_number, 'admin-sr')}
                   />
+                  {fieldErrors.mobile_number && (
+                    <p id="admin-sr-mobile_number-error" className="ars-field-error" role="alert">
+                      {fieldErrors.mobile_number}
+                    </p>
+                  )}
                 </div>
 
                 <div className="service-field-group">
@@ -618,14 +670,24 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                   <input
                     id="sr-email"
                     type="email"
-                    className="admin-input"
+                    data-field="email"
+                    className={`admin-input ${fieldErrors.email ? 'ars-field-invalid' : ''}`}
                     name="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value)
+                      clearFieldError('email')
+                    }}
                     placeholder="e.g. rajesh@company.com (optional)"
                     disabled={isSubmitting || isInventoryStaff}
                     style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                    {...getFieldAccessibilityProps('email', fieldErrors.email, 'admin-sr')}
                   />
+                  {fieldErrors.email && (
+                    <p id="admin-sr-email-error" className="ars-field-error" role="alert">
+                      {fieldErrors.email}
+                    </p>
+                  )}
                   <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', display: 'block' }}>
                     Optional — provide your email to receive enquiry tracking updates and service receipts.
                   </span>
@@ -1103,16 +1165,26 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                 </label>
                 <textarea
                   id="sr-problem-desc"
-                  className="admin-input"
+                  data-field="problem_description"
+                  className={`admin-input ${fieldErrors.problem_description ? 'ars-field-invalid' : ''}`}
                   name="problem_description"
                   rows={4}
                   value={message}
-                  onChange={(e) => setMessage(e.target.value)}
+                  onChange={(e) => {
+                    setMessage(e.target.value)
+                    clearFieldError('problem_description')
+                  }}
                   placeholder="Please explain what happened, when the issue started, and any error messages, unusual beeps, or symptoms observed..."
                   required
                   disabled={isSubmitting || isInventoryStaff}
                   style={{ width: '100%', fontSize: '0.86rem', resize: 'vertical' }}
+                  {...getFieldAccessibilityProps('problem_description', fieldErrors.problem_description, 'admin-sr')}
                 />
+                {fieldErrors.problem_description && (
+                  <p id="admin-sr-problem_description-error" className="ars-field-error" role="alert">
+                    {fieldErrors.problem_description}
+                  </p>
+                )}
                 <span className="field-hint" style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', display: 'block' }}>
                   Minimum 10 characters required for technical triage.
                 </span>
@@ -1190,15 +1262,25 @@ export default function CreateEnquiryModal({ isOpen, onClose, onEnquiryCreated }
                     <input
                       id="sr-site-address"
                       type="text"
-                      className="admin-input"
+                      data-field="site_address"
+                      className={`admin-input ${fieldErrors.site_address ? 'ars-field-invalid' : ''}`}
                       name="site_address"
                       value={siteAddress}
-                      onChange={(e) => setSiteAddress(e.target.value)}
+                      onChange={(e) => {
+                        setSiteAddress(e.target.value)
+                        clearFieldError('site_address')
+                      }}
                       placeholder="House/Plot No., Building/Floor, Street, Landmark, Pin Code"
                       required={serviceLocation === 'On-site'}
                       disabled={isSubmitting || isInventoryStaff}
                       style={{ width: '100%', height: '38px', fontSize: '0.86rem' }}
+                      {...getFieldAccessibilityProps('site_address', fieldErrors.site_address, 'admin-sr')}
                     />
+                    {fieldErrors.site_address && (
+                      <p id="admin-sr-site_address-error" className="ars-field-error" role="alert">
+                        {fieldErrors.site_address}
+                      </p>
+                    )}
                   </div>
                 )}
               </div>

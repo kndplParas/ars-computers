@@ -6,6 +6,12 @@ import {
   normalizeCustomerEmail,
   detectDuplicateCustomers
 } from '../../utils/customerCrmAggregator'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps,
+  mapServerErrorToField,
+  useFormValidation
+} from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -36,7 +42,14 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
     notes: ''
   })
 
-  const [formError, setFormError] = useState(null)
+  const {
+    fieldErrors,
+    formError,
+    setFormError,
+    clearFieldError,
+    clearAllErrors,
+    handleValidationFailure
+  } = useFormValidation()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [allowDuplicateBypass, setAllowDuplicateBypass] = useState(false)
 
@@ -58,9 +71,9 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
   const handleChange = useCallback((e) => {
     const { name, value } = e.target
     setFormData((prev) => ({ ...prev, [name]: value }))
-    setFormError(null)
+    clearFieldError(name)
     setAllowDuplicateBypass(false)
-  }, [])
+  }, [clearFieldError])
 
   const resetForm = useCallback(() => {
     setFormData({
@@ -73,10 +86,10 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
       address: '',
       notes: ''
     })
-    setFormError(null)
+    clearAllErrors()
     setIsSubmitting(false)
     setAllowDuplicateBypass(false)
-  }, [])
+  }, [clearAllErrors])
 
   const handleClose = useCallback(() => {
     resetForm()
@@ -85,29 +98,32 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    setFormError(null)
+    const formEl = e.currentTarget
+    clearAllErrors()
 
+    const errors = {}
     const trimmedName = formData.name.trim()
     if (!trimmedName) {
-      setFormError('Customer full name is mandatory.')
-      return
+      errors.name = 'Customer full name is mandatory.'
     }
 
     const normPhone = formData.phone ? normalizeIndianPhone10Digit(formData.phone) : null
     if (formData.phone && !normPhone) {
-      setFormError('Please enter a valid 10-digit Indian mobile number (e.g. 9876543210).')
-      return
+      errors.phone = 'Please enter a valid 10-digit Indian mobile number (e.g. 9876543210).'
     }
 
     const normEmail = formData.email ? normalizeCustomerEmail(formData.email) : null
     if (formData.email && !normEmail) {
-      setFormError('Please enter a valid email address (e.g. customer@example.com).')
-      return
+      errors.email = 'Please enter a valid email address (e.g. customer@example.com).'
     }
 
     // Require at least one contact channel (phone or email)
-    if (!normPhone && !normEmail) {
-      setFormError('Please provide at least a mobile number or email address for customer contact.')
+    if (!normPhone && !normEmail && !errors.phone && !errors.email) {
+      errors.phone = 'Please provide at least a mobile number or email address for customer contact.'
+    }
+
+    if (Object.keys(errors).length > 0) {
+      handleValidationFailure(formEl, errors, Object.values(errors)[0])
       return
     }
 
@@ -150,7 +166,18 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
         )
         setAllowDuplicateBypass(true)
       } else {
-        setFormError(err.message || 'Failed to save customer profile.')
+        const msg = err.message || 'Failed to save customer profile.'
+        const matched = mapServerErrorToField(msg, [
+          { pattern: /phone|mobile/i, field: 'phone' },
+          { pattern: /email/i, field: 'email' },
+          { pattern: /name/i, field: 'name' }
+        ])
+        if (matched) {
+          handleValidationFailure(formEl, { [matched]: msg }, msg)
+        } else {
+          setFormError(msg)
+          focusFirstInvalidField(formEl, {})
+        }
       }
     } finally {
       setIsSubmitting(false)
@@ -184,11 +211,11 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column' }}>
+        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column' }}>
           <div className="admin-modal-body" style={{ padding: '20px', maxHeight: '72vh', overflowY: 'auto' }}>
             {formError && (
               <div
-                className="admin-error-banner"
+                className="admin-error-banner ars-form-error-banner"
                 role="alert"
                 style={{
                   background: '#fee2e2',
@@ -233,12 +260,19 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
                   name="name"
                   type="text"
                   required
+                  data-field="name"
                   placeholder="e.g. Ramesh Chandra"
                   value={formData.name}
                   onChange={handleChange}
-                  className="form-input"
+                  className={`form-input ${fieldErrors.name ? 'ars-field-invalid' : ''}`}
                   style={{ width: '100%', minHeight: '42px', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  {...getFieldAccessibilityProps('name', fieldErrors.name, 'create-customer')}
                 />
+                {fieldErrors.name && (
+                  <p id="create-customer-name-error" className="ars-field-error" role="alert">
+                    {fieldErrors.name}
+                  </p>
+                )}
               </div>
 
               {/* Mobile Number */}
@@ -250,12 +284,19 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
                   id="reg-cust-phone"
                   name="phone"
                   type="tel"
+                  data-field="phone"
                   placeholder="e.g. 9876543210"
                   value={formData.phone}
                   onChange={handleChange}
-                  className="form-input"
+                  className={`form-input ${fieldErrors.phone ? 'ars-field-invalid' : ''}`}
                   style={{ width: '100%', minHeight: '42px', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  {...getFieldAccessibilityProps('phone', fieldErrors.phone, 'create-customer')}
                 />
+                {fieldErrors.phone && (
+                  <p id="create-customer-phone-error" className="ars-field-error" role="alert">
+                    {fieldErrors.phone}
+                  </p>
+                )}
                 {formData.phone && (
                   <span style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px', display: 'block' }}>
                     Normalized: {normalizeIndianPhone10Digit(formData.phone) ? formatIndianPhoneDisplay(normalizeIndianPhone10Digit(formData.phone)) : '⚠️ Invalid Indian Mobile'}
@@ -272,12 +313,19 @@ export default function CreateCustomerModal({ isOpen, onClose, onCustomerCreated
                   id="reg-cust-email"
                   name="email"
                   type="email"
+                  data-field="email"
                   placeholder="e.g. ramesh@example.com"
                   value={formData.email}
                   onChange={handleChange}
-                  className="form-input"
+                  className={`form-input ${fieldErrors.email ? 'ars-field-invalid' : ''}`}
                   style={{ width: '100%', minHeight: '42px', padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                  {...getFieldAccessibilityProps('email', fieldErrors.email, 'create-customer')}
                 />
+                {fieldErrors.email && (
+                  <p id="create-customer-email-error" className="ars-field-error" role="alert">
+                    {fieldErrors.email}
+                  </p>
+                )}
               </div>
 
               {/* Company / Business Name */}

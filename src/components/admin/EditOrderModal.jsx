@@ -1,5 +1,11 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useAdminData } from '../../context/adminDataContext'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps,
+  mapServerErrorToField,
+  useFormValidation
+} from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -57,7 +63,14 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
   const [employeeRemarks, setEmployeeRemarks] = useState('')
   const [orderStatus, setOrderStatus] = useState('new')
 
-  const [formError, setFormError] = useState(null)
+  const {
+    fieldErrors,
+    formError,
+    setFormError,
+    clearFieldError,
+    clearAllErrors,
+    handleValidationFailure
+  } = useFormValidation()
   const [isSubmitting, setIsSubmitting] = useState(false)
 
   // Pre-fill form when order opens
@@ -203,65 +216,54 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    setFormError(null)
+    const formEl = e.currentTarget
+    clearAllErrors()
 
+    const errors = {}
     if (customerName.trim().length < 2) {
-      setFormError('Customer Name must be at least 2 characters.')
-      return
+      errors.customerName = 'Customer Name must be at least 2 characters.'
     }
 
     if (contactInfo.trim().length < 5) {
-      setFormError('Contact Information must be at least 5 characters (Phone or Email).')
-      return
+      errors.contactInfo = 'Contact Information must be at least 5 characters (Phone or Email).'
     }
 
     if (items.length === 0) {
-      setFormError('Order must contain at least one product.')
-      return
-    }
-
-    for (let i = 0; i < items.length; i++) {
-      const it = items[i]
-      if (!it.product_name.trim() && !it.product_id) {
-        setFormError(`Item #${i + 1} requires a product selection or custom name.`)
-        return
-      }
-      if (Number(it.quantity) <= 0) {
-        setFormError(`Item #${i + 1} quantity must be at least 1.`)
-        return
-      }
-      if (Number(it.unit_price) < 0) {
-        setFormError(`Item #${i + 1} selling price cannot be negative.`)
-        return
+      errors._form = 'Order must contain at least one product.'
+    } else {
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i]
+        if (!it.product_name.trim() && !it.product_id) {
+          errors[`item_${i}_name`] = `Item #${i + 1} requires a product selection or custom name.`
+          break
+        }
+        if (Number(it.quantity) <= 0) {
+          errors[`item_${i}_qty`] = `Item #${i + 1} quantity must be at least 1.`
+          break
+        }
+        if (Number(it.unit_price) < 0) {
+          errors[`item_${i}_price`] = `Item #${i + 1} selling price cannot be negative.`
+          break
+        }
       }
     }
 
     // Strict Role and Super Admin Approval Invariant
     if (!canUserEdit) {
-      if (isApproved) {
-        setFormError('Order has been approved by Super Admin. Editing is restricted to Superadministrators.')
-      } else {
-        setFormError('Access denied: Order editing is restricted to HR, Accountant, and Technical roles.')
-      }
+      errors._form = isApproved
+        ? 'Order has been approved by Super Admin. Editing is restricted to Superadministrators.'
+        : 'Access denied: Order editing is restricted to HR, Accountant, and Technical roles.'
+    }
+
+    const existingPaid = Math.max(0, Number(order.paid_amount) || 0)
+    if (calculatedTotal < existingPaid) {
+      errors._form = `Order total (₹${calculatedTotal.toFixed(2)}) cannot be less than already recorded payments (₹${existingPaid.toFixed(2)}). Use Adjust / Reverse Payment first.`
+    }
+
+    if (Object.keys(errors).length > 0) {
+      const firstErr = Object.values(errors)[0]
+      handleValidationFailure(formEl, errors, firstErr)
       return
-    }
-
-    // Flexible Payment Editing: Allow adjusting payment forward or backward freely up to order total
-    let finalPaid = Math.max(0, Number(paidAmount) || 0)
-    if (finalPaid > calculatedTotal) {
-      finalPaid = calculatedTotal
-      setPaidAmount(calculatedTotal)
-    }
-
-    let finalPaymentStatus = paymentStatus
-    if (calculatedTotal === 0) {
-      finalPaymentStatus = 'paid'
-    } else if (finalPaid === 0) {
-      finalPaymentStatus = 'pending'
-    } else if (finalPaid >= calculatedTotal) {
-      finalPaymentStatus = 'paid'
-    } else {
-      finalPaymentStatus = 'partial'
     }
 
     setIsSubmitting(true)
@@ -290,8 +292,8 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
         tax_amount: numTax,
         order_status: orderStatus,
         payment_method: paymentMethod,
-        paid_amount: finalPaid,
-        payment_status: finalPaymentStatus,
+        paid_amount: null,
+        payment_status: null,
         items: formattedItems
       })
 
@@ -301,7 +303,17 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
       onClose()
     } catch (err) {
       console.error('[EditOrderModal] Failed to update order:', err)
-      setFormError(err.message || 'Failed to update order in database.')
+      const msg = err.message || 'Failed to update order in database.'
+      const matched = mapServerErrorToField(msg, [
+        { pattern: /customer.?name/i, field: 'customerName' },
+        { pattern: /contact/i, field: 'contactInfo' }
+      ])
+      if (matched) {
+        handleValidationFailure(formEl, { [matched]: msg }, msg)
+      } else {
+        setFormError(msg)
+        focusFirstInvalidField(formEl, {})
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -411,6 +423,7 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
         {/* Form Container with strict flex column layout */}
         <form
           onSubmit={handleSubmit}
+          noValidate
           style={{
             display: 'flex',
             flexDirection: 'column',
@@ -461,6 +474,8 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
 
             {formError && (
               <div
+                className="ars-form-error-banner"
+                role="alert"
                 style={{
                   padding: '12px 16px',
                   backgroundColor: '#fef2f2',
@@ -510,12 +525,22 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                   <input
                     type="text"
                     required
+                    data-field="customerName"
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
+                    onChange={(e) => {
+                      setCustomerName(e.target.value)
+                      clearFieldError('customerName')
+                    }}
                     placeholder="Customer or Business Name"
-                    className="form-input"
+                    className={`form-input ${fieldErrors.customerName ? 'ars-field-invalid' : ''}`}
                     style={{ width: '100%', padding: '8px 12px', fontSize: '0.875rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                    {...getFieldAccessibilityProps('customerName', fieldErrors.customerName, 'edit-order')}
                   />
+                  {fieldErrors.customerName && (
+                    <p id="edit-order-customerName-error" className="ars-field-error" role="alert">
+                      {fieldErrors.customerName}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -525,12 +550,22 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                   <input
                     type="text"
                     required
+                    data-field="contactInfo"
                     value={contactInfo}
-                    onChange={(e) => setContactInfo(e.target.value)}
+                    onChange={(e) => {
+                      setContactInfo(e.target.value)
+                      clearFieldError('contactInfo')
+                    }}
                     placeholder="Phone number or primary email"
-                    className="form-input"
+                    className={`form-input ${fieldErrors.contactInfo ? 'ars-field-invalid' : ''}`}
                     style={{ width: '100%', padding: '8px 12px', fontSize: '0.875rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                    {...getFieldAccessibilityProps('contactInfo', fieldErrors.contactInfo, 'edit-order')}
                   />
+                  {fieldErrors.contactInfo && (
+                    <p id="edit-order-contactInfo-error" className="ars-field-error" role="alert">
+                      {fieldErrors.contactInfo}
+                    </p>
+                  )}
                 </div>
 
                 <div>
@@ -724,10 +759,15 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                         </select>
                         <input
                           type="text"
+                          data-field={`item_${idx}_name`}
                           placeholder="Product description / Custom hardware name"
                           value={it.product_name}
-                          onChange={(e) => handleItemChange(idx, 'product_name', e.target.value)}
+                          onChange={(e) => {
+                            handleItemChange(idx, 'product_name', e.target.value)
+                            clearFieldError(`item_${idx}_name`)
+                          }}
                           style={{ width: '100%', padding: '6px 10px', fontSize: '0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1' }}
+                          aria-invalid={fieldErrors[`item_${idx}_name`] ? 'true' : undefined}
                         />
                       </div>
 
@@ -738,9 +778,14 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                         <input
                           type="number"
                           min="1"
+                          data-field={`item_${idx}_qty`}
                           value={it.quantity}
-                          onChange={(e) => handleItemChange(idx, 'quantity', Math.max(1, parseInt(e.target.value, 10) || 1))}
+                          onChange={(e) => {
+                            handleItemChange(idx, 'quantity', Math.max(1, parseInt(e.target.value, 10) || 1))
+                            clearFieldError(`item_${idx}_qty`)
+                          }}
                           style={{ width: '100%', padding: '6px 10px', fontSize: '0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1', textAlign: 'center' }}
+                          aria-invalid={fieldErrors[`item_${idx}_qty`] ? 'true' : undefined}
                         />
                       </div>
 
@@ -752,9 +797,14 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                           type="number"
                           min="0"
                           step="0.01"
+                          data-field={`item_${idx}_price`}
                           value={it.unit_price}
-                          onChange={(e) => handleItemChange(idx, 'unit_price', Math.max(0, parseFloat(e.target.value) || 0))}
+                          onChange={(e) => {
+                            handleItemChange(idx, 'unit_price', Math.max(0, parseFloat(e.target.value) || 0))
+                            clearFieldError(`item_${idx}_price`)
+                          }}
                           style={{ width: '100%', padding: '6px 10px', fontSize: '0.8rem', borderRadius: '6px', border: '1px solid #cbd5e1', textAlign: 'right', fontFamily: 'monospace' }}
+                          aria-invalid={fieldErrors[`item_${idx}_price`] ? 'true' : undefined}
                         />
                       </div>
 
@@ -888,49 +938,29 @@ export default function EditOrderModal({ isOpen, onClose, order, onOrderUpdated 
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                     <label style={{ fontSize: '0.75rem', fontWeight: 600, color: '#334155', margin: 0 }}>
-                      Amount Received (₹) *
+                      Amount Received (₹) — Read-Only
                     </label>
-                    {canUserEdit && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaidAmount(calculatedTotal)
-                          setPaymentStatus('paid')
-                        }}
-                        style={{ fontSize: '0.75rem', background: 'none', border: 'none', color: '#0284c7', cursor: 'pointer', textDecoration: 'underline', padding: 0 }}
-                      >
-                        Received in Full
-                      </button>
-                    )}
                   </div>
                   <input
                     type="number"
-                    min="0"
-                    max={calculatedTotal}
-                    step="0.01"
                     value={paidAmount}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      setPaidAmount(val)
-                      const num = Math.max(0, Number(val) || 0)
-                      if (num === 0) setPaymentStatus('pending')
-                      else if (num >= calculatedTotal) setPaymentStatus('paid')
-                      else setPaymentStatus('partial')
-                    }}
-                    disabled={!canUserEdit || isSubmitting}
-                    style={{ width: '100%', padding: '8px 12px', fontSize: '0.875rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontFamily: 'monospace' }}
+                    readOnly
+                    disabled
+                    style={{ width: '100%', padding: '8px 12px', fontSize: '0.875rem', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', color: '#475569', fontFamily: 'monospace', cursor: 'not-allowed' }}
                   />
+                  <div style={{ fontSize: '0.6875rem', color: '#64748b', marginTop: '4px' }}>
+                    Payment totals are locked during order edits. Use Add Payment or Adjust / Reverse Payment.
+                  </div>
                 </div>
 
                 <div>
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#334155', marginBottom: '4px' }}>
-                    Payment Status
+                    Payment Status — Read-Only
                   </label>
                   <select
                     value={paymentStatus}
-                    onChange={(e) => setPaymentStatus(e.target.value)}
-                    disabled={!canUserEdit || isSubmitting}
-                    style={{ width: '100%', padding: '8px 12px', fontSize: '0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff' }}
+                    disabled
+                    style={{ width: '100%', padding: '8px 12px', fontSize: '0.85rem', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#f1f5f9', color: '#475569', cursor: 'not-allowed' }}
                   >
                     <option value="pending">Pending</option>
                     <option value="partial">Partial</option>

@@ -6,6 +6,10 @@ import arsStampImage from '../../assets/ars_computers_stamp_cleaned.png'
 import EditInvoiceChallanModal from './EditInvoiceChallanModal'
 import ReceiveInvoicePaymentModal from './ReceiveInvoicePaymentModal'
 import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps
+} from '../../utils/formValidation'
+import {
   ARS_PRINT_BRANDING,
   buildBillingPrintPaymentDetails,
   canCancelBillingDocuments,
@@ -235,9 +239,12 @@ export default function InvoiceChallanPrintModal({
   const handleConfirmCancel = async (e) => {
     e.preventDefault()
     if (!canCancel || isCancelling) return
+    const formEl = e.currentTarget
     const cleanReason = cancelReason.trim()
     if (cleanReason.length < 5) {
-      setCancelError('Cancellation reason must be at least 5 characters.')
+      const msg = 'Cancellation reason must be at least 5 characters.'
+      setCancelError(msg)
+      focusFirstInvalidField(formEl, { cancelReason: msg })
       return
     }
 
@@ -444,6 +451,7 @@ export default function InvoiceChallanPrintModal({
           <form
             className="no-print"
             onSubmit={handleConfirmCancel}
+            noValidate
             style={{
               padding: '14px 18px',
               background: '#fef2f2',
@@ -456,11 +464,16 @@ export default function InvoiceChallanPrintModal({
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               <input
                 type="text"
-                className="admin-input"
+                data-field="cancelReason"
+                className={`admin-input ${cancelError ? 'ars-field-invalid' : ''}`}
                 value={cancelReason}
-                onChange={(e) => setCancelReason(e.target.value)}
+                onChange={(e) => {
+                  setCancelReason(e.target.value)
+                  if (cancelError) setCancelError(null)
+                }}
                 placeholder="Enter mandatory cancellation reason (min 5 characters)..."
                 style={{ flex: '1 1 280px', height: '36px', background: '#ffffff' }}
+                {...getFieldAccessibilityProps('cancelReason', cancelError, 'invoice-cancel')}
               />
               <button type="submit" className="btn-primary btn-sm" disabled={isCancelling} style={{ background: '#dc2626' }}>
                 {isCancelling ? 'Cancelling...' : 'Confirm Cancellation'}
@@ -470,7 +483,9 @@ export default function InvoiceChallanPrintModal({
               </button>
             </div>
             {cancelError && (
-              <p style={{ margin: '6px 0 0', fontSize: '0.78rem', color: '#b91c1c' }}>{cancelError}</p>
+              <p id="invoice-cancel-cancelReason-error" className="ars-field-error" role="alert" style={{ margin: '6px 0 0', fontSize: '0.78rem', color: '#b91c1c' }}>
+                {cancelError}
+              </p>
             )}
           </form>
         )}

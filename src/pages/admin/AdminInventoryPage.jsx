@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from 'react'
 import AdminLayout from '../../components/admin/AdminLayout'
 import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 
 /**
  * ============================================================================
@@ -199,14 +200,17 @@ export default function AdminInventoryPage() {
     }
 
     setFormErrors(errors)
-    return Object.keys(errors).length === 0
+    return errors
   }
 
   // Handle proceed to confirmation step
   const handleProceedToConfirm = (e) => {
     e.preventDefault()
-    if (validateStockForm()) {
+    const errors = validateStockForm()
+    if (Object.keys(errors).length === 0) {
       setIsConfirmingSave(true)
+    } else {
+      focusFirstInvalidField(e.currentTarget, errors)
     }
   }
 
@@ -805,12 +809,15 @@ export default function AdminInventoryPage() {
                       type="number"
                       min="0"
                       step="1"
-                      className={`modal-input ${formErrors.stock_quantity ? 'input-error' : ''}`}
+                      data-field="stock_quantity"
+                      className={`modal-input ${formErrors.stock_quantity ? 'input-error ars-field-invalid' : ''}`}
                       value={stockFormData.stock_quantity}
-                      onChange={(e) =>
+                      onChange={(e) => {
                         setStockFormData({ ...stockFormData, stock_quantity: e.target.value })
-                      }
+                        if (formErrors.stock_quantity) setFormErrors((prev) => ({ ...prev, stock_quantity: null }))
+                      }}
                       placeholder="e.g. 10"
+                      aria-invalid={formErrors.stock_quantity ? 'true' : undefined}
                       required
                     />
                     {formErrors.stock_quantity ? (
@@ -826,12 +833,13 @@ export default function AdminInventoryPage() {
                     <label htmlFor="min-alert-input" className="modal-label">
                       Minimum Stock Alert Threshold <span className="required-star">*</span>
                     </label>
-                    <input
+                      <input
                       id="min-alert-input"
                       type="number"
                       min="0"
                       step="1"
-                      className={`modal-input ${formErrors.min_stock_alert ? 'input-error' : ''}`}
+                      data-field="min_stock_alert"
+                      className={`modal-input ${formErrors.min_stock_alert ? 'input-error ars-field-invalid' : ''}`}
                       value={stockFormData.min_stock_alert}
                       onChange={(e) =>
                         setStockFormData({ ...stockFormData, min_stock_alert: e.target.value })

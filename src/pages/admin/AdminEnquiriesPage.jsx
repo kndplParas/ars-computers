@@ -7,6 +7,7 @@ import { useAdminAuth } from '../../context/adminAuthContext'
 import { classifyEnquiry, getISTCalendarDate } from '../../utils/enquiryClassification'
 import { parseServiceEnquiry } from '../../utils/serviceEnquiryHelper'
 import { formatJobDispatchText, buildWhatsAppDispatchUrl } from '../../utils/jobDispatchFormatter'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 import {
   formatEnquiryCustomerDispatch,
   formatEnquiryDetailsForCopy,
@@ -965,13 +966,18 @@ export default function AdminEnquiriesPage() {
   const handleConfirmRemoval = async (e) => {
     if (e && e.preventDefault) e.preventDefault()
     if (!removalTargets || removalTargets.length === 0) return
+    const formEl = e?.currentTarget
     const cleanReason = removalReason.trim()
     if (!cleanReason || cleanReason.length < 3) {
-      setRemovalError('Mandatory removal reason is required (minimum 3 characters).')
+      const msg = 'Mandatory removal reason is required (minimum 3 characters).'
+      setRemovalError(msg)
+      if (formEl) focusFirstInvalidField(formEl, { removalReason: msg })
       return
     }
     if (removalCategory === 'other' && cleanReason.length < 5) {
-      setRemovalError('Detailed explanation (minimum 5 characters) is required when category is "Other".')
+      const msg = 'Detailed explanation (minimum 5 characters) is required when category is "Other".'
+      setRemovalError(msg)
+      if (formEl) focusFirstInvalidField(formEl, { removalReason: msg })
       return
     }
     try {
@@ -1318,14 +1324,19 @@ export default function AdminEnquiriesPage() {
   const handleAddNote = async (e) => {
     if (e) e.preventDefault()
     if (!selectedEnquiry) return
+    const formEl = e?.currentTarget
 
     const trimmed = newNoteText.trim()
     if (!trimmed || trimmed.length < 2) {
-      showNotification('Note content must be at least 2 characters.', 'error')
+      const msg = 'Note content must be at least 2 characters.'
+      showNotification(msg, 'error')
+      if (formEl) focusFirstInvalidField(formEl, { noteText: msg })
       return
     }
     if (trimmed.length > 3000) {
-      showNotification('Note content cannot exceed 3000 characters.', 'error')
+      const msg = 'Note content cannot exceed 3000 characters.'
+      showNotification(msg, 'error')
+      if (formEl) focusFirstInvalidField(formEl, { noteText: msg })
       return
     }
 
@@ -5851,10 +5862,11 @@ export default function AdminEnquiriesPage() {
                   </div>
 
                   {/* Add Follow-Up Note Form */}
-                  <form onSubmit={handleAddNote} style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <form onSubmit={handleAddNote} noValidate style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
                     <input
                       id="new-enquiry-note-input"
                       type="text"
+                      data-field="noteText"
                       className="admin-input"
                       placeholder="Add internal follow-up note (phone call, quotation, availability)..."
                       value={newNoteText}
@@ -7189,7 +7201,7 @@ export default function AdminEnquiriesPage() {
                       </div>
                     </div>
                   ) : (
-                    <form onSubmit={(e) => { e.preventDefault(); handleExecuteBulkAssign(); }} style={{ padding: '16px 20px' }}>
+                    <form onSubmit={(e) => { e.preventDefault(); handleExecuteBulkAssign(); }} noValidate style={{ padding: '16px 20px' }}>
                       {(() => {
                         const selectedList = enquiries.filter((e) => selectedEnquiryIds.has(e.id))
                         const ineligibleList = selectedList.filter((e) => {
@@ -7373,7 +7385,7 @@ export default function AdminEnquiriesPage() {
                     </button>
                   </div>
 
-                  <form onSubmit={handleSaveAssignment}>
+                  <form onSubmit={handleSaveAssignment} noValidate>
                     <div className="admin-modal-body" style={{ padding: '16px 20px' }}>
                       <div className="admin-form-group">
                         <label htmlFor="assign-employee-select" className="admin-form-label" style={{ fontWeight: 600, color: '#334155' }}>
@@ -7565,7 +7577,7 @@ export default function AdminEnquiriesPage() {
                     </button>
                   </div>
 
-                  <form onSubmit={handleConfirmSelfAssign}>
+                  <form onSubmit={handleConfirmSelfAssign} noValidate>
                     <div className="admin-modal-body" style={{ padding: '16px 20px' }}>
                       <p style={{ margin: '0 0 14px 0', fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
                         You are about to take responsibility for this enquiry. Your identity will be recorded server-side from your authenticated session.
@@ -7689,7 +7701,7 @@ export default function AdminEnquiriesPage() {
                     </button>
                   </div>
 
-                  <form onSubmit={handleConfirmRemoval}>
+                  <form onSubmit={handleConfirmRemoval} noValidate>
                     <div className="admin-modal-body" style={{ padding: '16px 20px' }}>
                       {removalTargets.length === 1 ? (
                         <p style={{ margin: '0 0 12px', fontSize: '0.9rem', color: '#334155' }}>
@@ -7759,7 +7771,8 @@ export default function AdminEnquiriesPage() {
                         </label>
                         <textarea
                           id="removal-reason"
-                          className="admin-form-input"
+                          data-field="removalReason"
+                          className={`admin-form-input ${removalError ? 'ars-field-invalid' : ''}`}
                           placeholder="Provide mandatory explanation for removal (e.g., bot submission, duplicate of ARS-ENQ-01004, invalid digits...)"
                           value={removalReason}
                           onChange={(e) => setRemovalReason(e.target.value)}

@@ -3992,39 +3992,22 @@ export function AdminDataProvider({ children }) {
         0
       )
       const totalAmount = Math.max(0, subtotal - (Number(discount_amount) || 0) + (Number(tax_amount) || 0))
-      const targetPaid = paid_amount !== null && paid_amount !== undefined
-        ? Math.max(0, Number(paid_amount))
-        : Number(targetOrder.paid_amount || 0)
+      const currentPaid = Number(targetOrder.paid_amount || 0)
+      if (paid_amount !== null && paid_amount !== undefined && Number(paid_amount) !== currentPaid) {
+        throw new Error('Payment amounts cannot be modified during routine order editing. Use Record Payment or Adjust Payment.')
+      }
+      if (totalAmount < currentPaid) {
+        throw new Error(`Order total (₹${totalAmount.toFixed(2)}) cannot be reduced below already paid amount (₹${currentPaid.toFixed(2)}).`)
+      }
 
-      // Flexible payment editing: allow adjusting payment forward or backward up to totalAmount
-      const finalPaid = Math.min(totalAmount, Math.max(0, targetPaid))
+      const finalPaid = currentPaid
       const newPaymentStatus = totalAmount === 0 || finalPaid >= totalAmount
         ? 'paid'
         : finalPaid === 0
           ? 'pending'
           : 'partial'
       const newPaymentMethod = payment_method || targetOrder.payment_method || 'cash'
-
-      // Reconcile incremental payments if payment increased
-      const currentPaid = Number(targetOrder.paid_amount || 0)
-      const paymentDiff = finalPaid - currentPaid
-      let updatedPayments = Array.isArray(targetOrder.order_payments) ? [...targetOrder.order_payments] : []
-
-      if (paymentDiff > 0) {
-        updatedPayments.push({
-          id: crypto.randomUUID(),
-          order_id,
-          amount_received: paymentDiff,
-          payment_method: newPaymentMethod,
-          transaction_reference: 'ORDER-EDIT-ADJUSTMENT',
-          remarks: employee_remarks || 'Incremental payment recorded during order edit.',
-          received_by: adminUser?.id,
-          received_by_name: adminUser?.name || adminUser?.full_name || 'Staff',
-          received_by_employee_code: adminUser?.employee_code || null,
-          received_at: new Date().toISOString(),
-          created_at: new Date().toISOString()
-        })
-      }
+      const updatedPayments = Array.isArray(targetOrder.order_payments) ? [...targetOrder.order_payments] : []
 
       setDemoOrders((prev) =>
         prev.map((o) => {
@@ -4518,6 +4501,87 @@ export function AdminDataProvider({ children }) {
     [isLiveDatabase, adminUser, loadAdminOrders, loadFollowupBadgeStatus]
   )
 
+  // 6a. Adjust / Reverse Order Payment (Phase 29: Superadmin-Only Append-Only Ledger)
+  const adjustOrderPayment = useCallback(
+    async ({ orderId, adjustmentAmount, adjustmentType = 'correction', reason = '', originalPaymentId = null }) => {
+      if (adminUser?.role !== 'superadmin') {
+        throw new Error('Access denied: Only Super Admin can adjust or reverse recorded payments.')
+      }
+
+      const numAdjustment = Number(adjustmentAmount)
+      if (Number.isNaN(numAdjustment) || numAdjustment === 0) {
+        throw new Error('Adjustment amount must be non-zero.')
+      }
+
+      const cleanReason = String(reason || '').trim()
+      if (cleanReason.length < 5) {
+        throw new Error('Adjustment reason must be at least 5 characters.')
+      }
+
+      if (isLiveDatabase) {
+        if (!supabase) throw new Error('Supabase client is not available.')
+        const { data, error } = await supabase.rpc('adjust_order_payment', {
+          p_order_id: orderId,
+          p_adjustment_amount: numAdjustment,
+          p_adjustment_type: adjustmentType,
+          p_reason: cleanReason,
+          p_original_payment_id: originalPaymentId || null
+        })
+
+        if (error) throw error
+        await Promise.all([loadAdminOrders(), loadFollowupBadgeStatus()])
+        return data
+      }
+
+      let updatedOrder = null
+      setDemoOrders((prev) =>
+        prev.map((o) => {
+          if (o.id !== orderId) return o
+          if (o.status === 'cancelled' || o.is_in_bin || o.is_removed) {
+            throw new Error('Cannot adjust payment on a cancelled, binned, or removed order.')
+          }
+          const prevPaid = Number(o.paid_amount || 0)
+          const nextPaid = prevPaid + numAdjustment
+          if (nextPaid < 0) {
+            throw new Error('Adjustment would make paid amount negative.')
+          }
+          if (nextPaid > Number(o.total_amount || 0)) {
+            throw new Error('Adjusted paid amount cannot exceed order total.')
+          }
+          const nextStatus =
+            Number(o.total_amount || 0) === 0 || nextPaid >= Number(o.total_amount || 0)
+              ? 'paid'
+              : nextPaid === 0
+                ? 'pending'
+                : 'partial'
+          const newAdj = {
+            id: crypto.randomUUID(),
+            order_id: orderId,
+            original_payment_id: originalPaymentId || null,
+            adjustment_type: adjustmentType,
+            adjustment_amount: numAdjustment,
+            reason: cleanReason,
+            adjusted_by: adminUser?.id,
+            adjusted_by_name: adminUser?.full_name || 'Super Admin',
+            adjusted_by_employee_code: adminUser?.employee_code || null,
+            created_at: new Date().toISOString()
+          }
+          const existingAdjs = Array.isArray(o.order_payment_adjustments) ? o.order_payment_adjustments : []
+          updatedOrder = {
+            ...o,
+            paid_amount: nextPaid,
+            payment_status: nextStatus,
+            order_payment_adjustments: [...existingAdjs, newAdj],
+            updated_at: new Date().toISOString()
+          }
+          return updatedOrder
+        })
+      )
+      return updatedOrder
+    },
+    [isLiveDatabase, adminUser, loadAdminOrders, loadFollowupBadgeStatus]
+  )
+
   // 6b. Record Payment Follow-up or Promise Extension (Append-Only Collection History)
   const recordOrderPaymentFollowup = useCallback(
     async ({
@@ -4796,6 +4860,17 @@ export function AdminDataProvider({ children }) {
 
         let notepadEntries = []
         let notepadError = null
+        let adjustments = []
+        try {
+          const { data: rpcAdjs, error: rpcAdjErr } = await supabase.rpc('get_admin_order_payment_adjustments', {
+            p_order_id: orderId
+          })
+          if (!rpcAdjErr && Array.isArray(rpcAdjs)) {
+            adjustments = rpcAdjs
+          }
+        } catch {
+          adjustments = []
+        }
         try {
           const { data: rpcNotes, error: rpcNotesErr } = await supabase.rpc('get_order_notepad_entries', {
             p_order_id: orderId
@@ -4831,6 +4906,7 @@ export function AdminDataProvider({ children }) {
               ? {
                   ...o,
                   order_payments: payments,
+                  order_payment_adjustments: adjustments,
                   order_payment_followups: followups,
                   order_notepad_entries: notepadEntries,
                   order_notepad_load_error: notepadError,
@@ -4841,13 +4917,14 @@ export function AdminDataProvider({ children }) {
           )
         )
 
-        return { payments, followups, notepadEntries, notepadError, attachments, shares }
+        return { payments, adjustments, followups, notepadEntries, notepadError, attachments, shares }
       }
 
       // Demo Mode
       const order = demoOrders.find((o) => o.id === orderId)
       return {
         payments: order?.order_payments || [],
+        adjustments: order?.order_payment_adjustments || [],
         followups: canViewPaymentFollowups(adminUser?.role) ? (order?.order_payment_followups || []) : [],
         notepadEntries: order?.order_notepad_entries || [],
         attachments: order?.order_attachments || [],
@@ -5775,6 +5852,7 @@ export function AdminDataProvider({ children }) {
     reviewOrderCompletion,
     cancelSalesOrder,
     recordOrderPayment,
+    adjustOrderPayment,
     recordOrderPaymentFollowup,
     uploadOrderAttachments,
     getOrderAttachmentDownloadUrl,

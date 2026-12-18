@@ -8,6 +8,7 @@ import serviceBiometricImg from '../assets/service-biometric.jpg'
 import servicePrinterImg from '../assets/service-printer.jpg'
 import SiteHeader from '../components/SiteHeader'
 import SiteFooter from '../components/SiteFooter'
+import { useFormValidation, getFieldAccessibilityProps } from '../utils/formValidation'
 import '../App.css'
 
 
@@ -162,13 +163,23 @@ function CustomerHomePage() {
     scrollToSection('contact')
   }
 
+  const {
+    fieldErrors: contactFieldErrors,
+    clearFieldError: clearContactFieldError,
+    clearAllErrors: clearAllContactErrors,
+    handleValidationFailure: handleContactValidationFailure
+  } = useFormValidation()
+
   const handleInputChange = (e) => {
     const { name, value } = e.target
     setFormData(prev => ({ ...prev, [name]: value }))
+    clearContactFieldError(name)
   }
 
   const handleContactSubmit = async (e) => {
     e.preventDefault()
+    const formEl = e.currentTarget
+    clearAllContactErrors()
 
     if (formStatus.loading) return // Prevent accidental duplicate submit
 
@@ -195,47 +206,32 @@ function CustomerHomePage() {
     const name = formData.name.trim()
     const contactInfo = formData.contact_info.trim()
     const message = formData.message.trim()
-
-    if (name.length < 2) {
-      setFormStatus({ loading: false, success: false, error: 'Please enter a valid name (at least 2 characters).' })
-      return
-    }
-
-    // Email is optional. If provided, validate its format.
     const emailPattern = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
     const email = formData.email.trim().toLowerCase()
-    if (email && !emailPattern.test(email)) {
-      setFormStatus({
-        loading: false,
-        success: false,
-        error: 'Please provide a valid email address (e.g. name@domain.com) or leave it blank.'
-      })
-      return
-    }
-
-    // Optional phone number: validated only when provided.
     const phonePattern = /^[+]?[(]?[0-9]{1,4}[)]?[-\s./0-9]{6,15}$/
+
+    const errs = {}
+    if (name.length < 2) {
+      errs.name = 'Please enter a valid name (at least 2 characters).'
+    }
     if (contactInfo && !phonePattern.test(contactInfo)) {
-      setFormStatus({
-        loading: false,
-        success: false,
-        error: 'Please provide a valid phone number (e.g. +91 9876543210).'
-      })
-      return
+      errs.contact_info = 'Please provide a valid phone number (e.g. +91 9876543210).'
     }
-
-    // Ensure at least one contact channel (phone or email) is provided.
+    if (email && !emailPattern.test(email)) {
+      errs.email = 'Please provide a valid email address (e.g. name@domain.com) or leave it blank.'
+    }
     if (!contactInfo && !email) {
-      setFormStatus({
-        loading: false,
-        success: false,
-        error: 'Please provide at least a mobile number or an email address.'
-      })
-      return
+      errs.contact_info = 'Please provide at least a mobile number or an email address.'
+      if (!errs.email) errs.email = 'Or provide a valid email address.'
+    }
+    if (message.length < 5) {
+      errs.message = 'Please provide brief details of your requirement (at least 5 characters).'
     }
 
-    if (message.length < 5) {
-      setFormStatus({ loading: false, success: false, error: 'Please provide brief details of your requirement (at least 5 characters).' })
+    const firstErr = errs.name || errs.contact_info || errs.email || errs.message
+    if (firstErr) {
+      setFormStatus({ loading: false, success: false, error: firstErr })
+      handleContactValidationFailure(formEl, errs)
       return
     }
 
@@ -850,7 +846,7 @@ function CustomerHomePage() {
                   </button>
                 </div>
               ) : (
-                <form className="contact-form" onSubmit={handleContactSubmit}>
+                <form className="contact-form" onSubmit={handleContactSubmit} noValidate>
                   {/* Anti-spam honeypot field - hidden from legitimate human visitors */}
                   <div style={{ display: 'none', position: 'absolute', left: '-9999px' }} aria-hidden="true">
                     <label htmlFor="website_hp">Do not fill this field</label>
@@ -881,7 +877,11 @@ function CustomerHomePage() {
                       placeholder="e.g. John Doe"
                       value={formData.name}
                       onChange={handleInputChange}
+                      {...getFieldAccessibilityProps('name', contactFieldErrors.name, 'name')}
                     />
+                    {contactFieldErrors.name && (
+                      <span id="name-error" className="ars-field-error" role="alert">{contactFieldErrors.name}</span>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -893,7 +893,11 @@ function CustomerHomePage() {
                       placeholder="e.g. +91 9876543210"
                       value={formData.contact_info}
                       onChange={handleInputChange}
+                      {...getFieldAccessibilityProps('contact_info', contactFieldErrors.contact_info, 'contact_info')}
                     />
+                    {contactFieldErrors.contact_info && (
+                      <span id="contact_info-error" className="ars-field-error" role="alert">{contactFieldErrors.contact_info}</span>
+                    )}
                   </div>
 
                   <div className="form-group">
@@ -905,7 +909,11 @@ function CustomerHomePage() {
                       placeholder="e.g. john@example.com (optional)"
                       value={formData.email}
                       onChange={handleInputChange}
+                      {...getFieldAccessibilityProps('email', contactFieldErrors.email, 'email')}
                     />
+                    {contactFieldErrors.email && (
+                      <span id="email-error" className="ars-field-error" role="alert">{contactFieldErrors.email}</span>
+                    )}
                     <small className="form-field-hint">
                       Optional — provide your email to receive tracking updates and formal quotes.
                     </small>
@@ -940,7 +948,11 @@ function CustomerHomePage() {
                       required
                       value={formData.message}
                       onChange={handleInputChange}
+                      {...getFieldAccessibilityProps('message', contactFieldErrors.message, 'message')}
                     ></textarea>
+                    {contactFieldErrors.message && (
+                      <span id="message-error" className="ars-field-error" role="alert">{contactFieldErrors.message}</span>
+                    )}
                   </div>
 
                   <button

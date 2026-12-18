@@ -69,11 +69,12 @@ describe('ARS Computers — Edit Order Modal & Validation Invariants', () => {
       'Validates numeric item quantities and selling prices'
     )
 
-    // Flexible payment check: automatically clamps and synchronizes payment forward and backward up to order total
+    // Ledger-safe payment lock: EditOrderModal keeps paid_amount read-only and blocks reducing total below recorded payments
     assert.ok(
-      modalSource.includes('finalPaid > calculatedTotal') &&
-      modalSource.includes('finalPaid = calculatedTotal'),
-      'Allows flexible forward and backward payment editing up to order total'
+      modalSource.includes('Amount Received (₹) — Read-Only') &&
+      modalSource.includes('calculatedTotal < existingPaid') &&
+      modalSource.includes('paid_amount: null'),
+      'Locks paid_amount read-only during routine order editing and prevents reducing total below recorded payments'
     )
   })
 

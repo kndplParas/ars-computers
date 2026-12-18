@@ -13,6 +13,11 @@ import {
   generateReceivedItemsClientToken
 } from '../utils/enquiryReceivedItemsHelper'
 import ReceivedItemNameSelector from './common/ReceivedItemNameSelector'
+import {
+  useFormValidation,
+  getFieldAccessibilityProps,
+  mapServerErrorToField
+} from '../utils/formValidation'
 
 export default function CustomerServiceRequestForm({ initialCategory = 'Desktop Computer', onCancel }) {
   const fileInputRef = useRef(null)
@@ -66,6 +71,7 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
   const [errorMessage, setErrorMessage] = useState(null)
   const [submittedTicket, setSubmittedTicket] = useState(null)
   const [copied, setCopied] = useState(false)
+  const { fieldErrors, clearFieldError, clearAllErrors, handleValidationFailure } = useFormValidation()
 
   const isCctvCategory = ['CCTV Camera', 'DVR/NVR', 'CCTV Complete System'].includes(formData.product_category)
   const isComputerCategory = [
@@ -90,6 +96,7 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
       ...prev,
       [name]: type === 'checkbox' ? checked : value
     }))
+    clearFieldError(name)
     if (errorMessage) setErrorMessage(null)
   }
 
@@ -161,50 +168,61 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
 
   const handleSubmit = async (e) => {
     e.preventDefault()
+    const formEl = e.currentTarget
+    clearAllErrors()
     setErrorMessage(null)
 
-    // Validations
     const cleanName = formData.customer_name.trim()
-    if (!cleanName || cleanName.length < 2) {
-      setErrorMessage('Please enter your full name (minimum 2 characters).')
-      return
-    }
-
     const cleanMobile = formData.mobile_number.trim()
     const mobileDigits = cleanMobile.replace(/\D/g, '')
-    if (mobileDigits.length < 10 || mobileDigits.length > 15) {
-      setErrorMessage('Please enter a valid 10-digit mobile number (e.g. +91 9876543210).')
-      return
-    }
-
-    // Email is optional. If provided, validate its format.
     const emailPattern = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/
     const cleanEmail = formData.email ? formData.email.trim().toLowerCase() : ''
-    if (cleanEmail && !emailPattern.test(cleanEmail)) {
-      setErrorMessage('Please enter a valid email address (e.g. rajesh@company.com) or leave it blank.')
-      return
-    }
-
     const cleanDesc = formData.problem_description.trim()
+
+    const errs = {}
+    if (!cleanName || cleanName.length < 2) {
+      errs.customer_name = 'Please enter your full name (minimum 2 characters).'
+    }
+    if (mobileDigits.length < 10 || mobileDigits.length > 15) {
+      errs.mobile_number = 'Please enter a valid 10-digit mobile number (e.g. +91 9876543210).'
+    }
+    if (cleanEmail && !emailPattern.test(cleanEmail)) {
+      errs.email = 'Please enter a valid email address (e.g. rajesh@company.com) or leave it blank.'
+    }
     if (!cleanDesc || cleanDesc.length < 10) {
-      setErrorMessage('Please describe the problem in at least 10 characters so our technicians can prepare spare parts.')
-      return
+      errs.problem_description = 'Please describe the problem in at least 10 characters so our technicians can prepare spare parts.'
+    }
+    if (formData.service_location === 'On-site' && (!formData.site_address || formData.site_address.trim().length < 5)) {
+      errs.site_address = 'Please provide your complete site address for on-site engineer visit.'
     }
 
-    if (formData.service_location === 'On-site' && (!formData.site_address || formData.site_address.trim().length < 5)) {
-      setErrorMessage('Please provide your complete site address for on-site engineer visit.')
-      return
+    const riValidation = validateReceivedItemRows(receivedItems)
+    if (!riValidation.valid && Array.isArray(riValidation.rowErrors)) {
+      setReceivedItemErrors(riValidation.rowErrors)
+      riValidation.rowErrors.forEach((rowErr, idx) => {
+        if (rowErr && Object.keys(rowErr).length > 0) {
+          errs[`received_item_${idx}`] = Object.values(rowErr)[0]
+        }
+      })
     }
 
     if (receivedItems.length > 25) {
       setErrorMessage('Cannot submit more than 25 received items in a single public enquiry.')
+      handleValidationFailure(formEl, errs)
       return
     }
 
-    const riValidation = validateReceivedItemRows(receivedItems)
-    if (!riValidation.valid) {
-      setReceivedItemErrors(riValidation.rowErrors || [])
-      setErrorMessage(riValidation.formError || 'Please check the highlighted fields in Items Received from Customer.')
+    const firstErrMsg =
+      errs.customer_name ||
+      errs.mobile_number ||
+      errs.email ||
+      errs.problem_description ||
+      errs.site_address ||
+      (!riValidation.valid ? riValidation.formError || 'Please check the highlighted fields in Items Received from Customer.' : null)
+
+    if (firstErrMsg) {
+      setErrorMessage(firstErrMsg)
+      handleValidationFailure(formEl, errs)
       return
     }
 
@@ -446,7 +464,18 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
       }
     } catch (err) {
       console.error('Service request submission error:', err)
-      setErrorMessage(err.message || 'An unexpected error occurred while booking your service ticket.')
+      const msg = err.message || 'An unexpected error occurred while booking your service ticket.'
+      setErrorMessage(msg)
+      const matchedField = mapServerErrorToField(msg, [
+        { field: 'customer_name', pattern: /customer name|full name/i },
+        { field: 'mobile_number', pattern: /mobile|phone|contact/i },
+        { field: 'email', pattern: /email/i },
+        { field: 'problem_description', pattern: /problem|description/i },
+        { field: 'site_address', pattern: /address|location/i }
+      ])
+      if (matchedField) {
+        handleValidationFailure(formEl, { [matchedField]: msg })
+      }
     } finally {
       setIsSubmitting(false)
     }
@@ -620,7 +649,11 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
                 onChange={handleChange}
                 placeholder="e.g. Rajesh Sharma"
                 required
+                {...getFieldAccessibilityProps('customer_name', fieldErrors.customer_name, 'sr-customer-name')}
               />
+              {fieldErrors.customer_name && (
+                <span id="sr-customer-name-error" className="ars-field-error" role="alert">{fieldErrors.customer_name}</span>
+              )}
             </div>
 
             <div className="service-field-group">
@@ -635,7 +668,11 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
                 onChange={handleChange}
                 placeholder="e.g. +91 98765 43210"
                 required
+                {...getFieldAccessibilityProps('mobile_number', fieldErrors.mobile_number, 'sr-mobile-number')}
               />
+              {fieldErrors.mobile_number && (
+                <span id="sr-mobile-number-error" className="ars-field-error" role="alert">{fieldErrors.mobile_number}</span>
+              )}
             </div>
 
             <div className="service-field-group">
@@ -649,7 +686,11 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
                 value={formData.email}
                 onChange={handleChange}
                 placeholder="e.g. rajesh@company.com (optional)"
+                {...getFieldAccessibilityProps('email', fieldErrors.email, 'sr-email')}
               />
+              {fieldErrors.email && (
+                <span id="sr-email-error" className="ars-field-error" role="alert">{fieldErrors.email}</span>
+              )}
               <span className="field-hint">
                 Optional — provide your email to receive enquiry tracking updates and service receipts.
               </span>
@@ -1046,7 +1087,11 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
               onChange={handleChange}
               placeholder="Please explain what happened, when the issue started, and any error messages, unusual beeps, or symptoms observed..."
               required
+              {...getFieldAccessibilityProps('problem_description', fieldErrors.problem_description, 'sr-problem-desc')}
             ></textarea>
+            {fieldErrors.problem_description && (
+              <span id="sr-problem-desc-error" className="ars-field-error" role="alert">{fieldErrors.problem_description}</span>
+            )}
             <span className="field-hint">Minimum 10 characters required for technical triage.</span>
           </div>
         </div>
@@ -1125,7 +1170,11 @@ export default function CustomerServiceRequestForm({ initialCategory = 'Desktop 
                   onChange={handleChange}
                   placeholder="House/Plot No., Building/Floor, Street, Landmark, Pin Code"
                   required={formData.service_location === 'On-site'}
+                  {...getFieldAccessibilityProps('site_address', fieldErrors.site_address, 'sr-site-address')}
                 />
+                {fieldErrors.site_address && (
+                  <span id="sr-site-address-error" className="ars-field-error" role="alert">{fieldErrors.site_address}</span>
+                )}
               </div>
             )}
           </div>

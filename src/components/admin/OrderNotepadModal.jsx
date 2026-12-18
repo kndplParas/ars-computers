@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatDateTimeParts } from '../../utils/excelReportGenerator.js'
+import {
+  focusFirstInvalidField,
+  getFieldAccessibilityProps
+} from '../../utils/formValidation'
 
 function getIstDateKey(isoString) {
   return formatDateTimeParts(isoString).date
@@ -89,8 +93,11 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
   const handleSubmit = async (event) => {
     event.preventDefault()
     if (isSaving || !canWrite) return
+    const formEl = event.currentTarget
     if (noteText.trim().length === 0) {
-      setMessage({ type: 'error', text: 'Please enter a note before saving.' })
+      const errText = 'Please enter a note before saving.'
+      setMessage({ type: 'error', text: errText })
+      focusFirstInvalidField(formEl, { noteText: errText })
       return
     }
 
@@ -110,6 +117,7 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
         type: 'error',
         text: err?.message || 'Failed to save note. Please try again.'
       })
+      focusFirstInvalidField(formEl, {})
     } finally {
       setIsSaving(false)
     }
@@ -212,7 +220,7 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
             </div>
           )}
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
+          <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '8px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
             <label htmlFor="order-notepad-text" style={{ fontSize: '13px', fontWeight: 600, color: '#0f172a' }}>
               Add note for {formatDateHeading(todayKey)} (IST)
             </label>
@@ -221,7 +229,8 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
             </div>
             <textarea
               id="order-notepad-text"
-              className="form-textarea"
+              data-field="noteText"
+              className={`form-textarea ${message?.type === 'error' ? 'ars-field-invalid' : ''}`}
               value={noteText}
               onChange={handleTextChange}
               placeholder="Type note details for this order…"
@@ -229,6 +238,7 @@ export default function OrderNotepadModal({ order, entries, onClose, onSave, can
               maxLength={10000}
               disabled={isSaving || !canWrite}
               style={{ width: '100%', resize: 'vertical', minHeight: '92px', padding: '10px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '13px', fontFamily: 'inherit', lineHeight: 1.5, boxSizing: 'border-box' }}
+              {...getFieldAccessibilityProps('noteText', message?.type === 'error' ? message.text : null, 'order-notepad')}
             />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '11px', color: '#94a3b8' }}>{noteText.length}/10000 characters</span>

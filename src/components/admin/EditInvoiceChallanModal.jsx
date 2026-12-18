@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { useAdminData } from '../../context/adminDataContext'
+import { focusFirstInvalidField, getFieldAccessibilityProps } from '../../utils/formValidation'
 import {
   canEditBillingDocuments,
   createEmptyBillingItemRow,
@@ -110,10 +111,12 @@ export default function EditInvoiceChallanModal({
       edit_reason: editReason
     }
 
+    const formEl = e.currentTarget
     const check = validateBillingEditInput(payload)
     if (!check.valid) {
       setFieldErrors(check.errors)
       setFormError(Object.values(check.errors)[0] || 'Please check the highlighted fields.')
+      focusFirstInvalidField(formEl, check.errors)
       return
     }
 
@@ -195,7 +198,7 @@ export default function EditInvoiceChallanModal({
           </div>
         )}
 
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} noValidate>
           {/* Mandatory Reason for Change */}
           <div style={{ padding: '12px 14px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '10px', marginBottom: '14px' }}>
             <label htmlFor="billing-edit-reason" style={{ display: 'block', fontSize: '0.8rem', fontWeight: 700, color: '#92400e', marginBottom: '4px' }}>
@@ -206,10 +209,17 @@ export default function EditInvoiceChallanModal({
               type="text"
               className="admin-input"
               value={editReason}
-              onChange={(e) => setEditReason(e.target.value)}
+              onChange={(e) => {
+                setEditReason(e.target.value)
+                if (fieldErrors.edit_reason) setFieldErrors((prev) => ({ ...prev, edit_reason: undefined }))
+              }}
               placeholder="Explain why this document is being edited (min 5 characters)..."
               style={{ width: '100%', height: '38px', background: '#ffffff', borderColor: fieldErrors.edit_reason ? '#ef4444' : undefined }}
+              {...getFieldAccessibilityProps('edit_reason', fieldErrors.edit_reason, 'billing-edit-reason')}
             />
+            {fieldErrors.edit_reason && (
+              <span id="billing-edit-reason-error" className="ars-field-error" role="alert">{fieldErrors.edit_reason}</span>
+            )}
           </div>
 
           {/* Customer Details */}
@@ -226,9 +236,16 @@ export default function EditInvoiceChallanModal({
                   type="text"
                   className="admin-input"
                   value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
+                  onChange={(e) => {
+                    setCustomerName(e.target.value)
+                    if (fieldErrors.customer_name) setFieldErrors((prev) => ({ ...prev, customer_name: undefined }))
+                  }}
                   style={{ width: '100%', height: '36px', borderColor: fieldErrors.customer_name ? '#ef4444' : undefined }}
+                  {...getFieldAccessibilityProps('customer_name', fieldErrors.customer_name, 'billing-edit-customer-name')}
                 />
+                {fieldErrors.customer_name && (
+                  <span id="billing-edit-customer-name-error" className="ars-field-error" role="alert">{fieldErrors.customer_name}</span>
+                )}
               </div>
               <div>
                 <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 600, color: '#334155', marginBottom: '3px' }}>

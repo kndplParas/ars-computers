@@ -1,0 +1,41 @@
+/* ARS Computers — Shared Form Validation & Error Navigation Styles */
+
+.ars-field-invalid,
+[aria-invalid="true"] {
+  border-color: #dc2626 !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.14) !important;
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 48px;
+}
+
+.ars-field-invalid:focus,
+[aria-invalid="true"]:focus {
+  outline: none;
+  border-color: #b91c1c !important;
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.25) !important;
+}
+
+.ars-field-error {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: #b91c1c;
+}
+
+.ars-form-error-banner {
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #fecaca;
+  background-color: #fef2f2;
+  color: #991b1b;
+  font-size: 13px;
+  line-height: 1.4;
+  scroll-margin-top: 96px;
+}
+
+[data-field] {
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 48px;
+}

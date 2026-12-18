@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import AdminLayout from '../../components/admin/AdminLayout.jsx'
 import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
+import { focusFirstInvalidField } from '../../utils/formValidation'
 import {
   downloadMonthlySalesExcel,
   filterOrdersByReportingMonth,
@@ -76,6 +77,7 @@ export default function AdminOrdersPage() {
     reviewOrderCompletion,
     cancelSalesOrder,
     recordOrderPayment,
+    adjustOrderPayment,
     recordOrderPaymentFollowup,
     loadFollowupBadgeStatus,
     getOrderAttachmentDownloadUrl,
@@ -189,6 +191,18 @@ export default function AdminOrdersPage() {
     isSubmitting: false
   })
 
+  // Payment Adjustment / Reversal Modal State (Superadmin-Only)
+  const [adjustmentModal, setAdjustmentModal] = useState({
+    isOpen: false,
+    order: null,
+    adjustmentType: 'reversal',
+    amount: '',
+    originalPaymentId: '',
+    reason: '',
+    error: null,
+    isSubmitting: false
+  })
+
   // Payment Follow-up & Promise Extension Modal State
   const [followupModal, setFollowupModal] = useState({
     isOpen: false,
@@ -245,20 +259,25 @@ export default function AdminOrdersPage() {
   const handleConfirmPayment = async (e) => {
     e.preventDefault()
     if (!paymentModal.order) return
+    const formEl = e.currentTarget
 
     const numAmount = Number(paymentModal.amountReceived)
     const currentBalance = Math.max(0, Number(paymentModal.order.total_amount) - Number(paymentModal.order.paid_amount))
 
     if (isNaN(numAmount) || numAmount <= 0) {
-      setPaymentModal((prev) => ({ ...prev, error: 'Payment amount must be greater than zero.' }))
+      const msg = 'Payment amount must be greater than zero.'
+      setPaymentModal((prev) => ({ ...prev, error: msg }))
+      focusFirstInvalidField(formEl, { amountReceived: msg })
       return
     }
 
     if (numAmount > currentBalance) {
+      const msg = `Payment amount (₹${numAmount.toFixed(2)}) cannot exceed remaining balance (₹${currentBalance.toFixed(2)}).`
       setPaymentModal((prev) => ({
         ...prev,
-        error: `Payment amount (₹${numAmount.toFixed(2)}) cannot exceed remaining balance (₹${currentBalance.toFixed(2)}).`
+        error: msg
       }))
+      focusFirstInvalidField(formEl, { amountReceived: msg })
       return
     }
 
@@ -285,6 +304,119 @@ export default function AdminOrdersPage() {
         isSubmitting: false,
         error: err.message || 'Failed to record payment. Please try again.'
       }))
+    }
+  }
+
+  const handleOpenAdjustmentModal = async (order) => {
+    if (!isSuperadmin || !order) return
+    if (loadOrderDetails) {
+      await loadOrderDetails(order.id)
+    }
+    setAdjustmentModal({
+      isOpen: true,
+      order,
+      adjustmentType: Number(order.paid_amount || 0) > 0 ? 'reversal' : 'correction',
+      amount: '',
+      originalPaymentId: '',
+      reason: '',
+      error: null,
+      invalidField: null,
+      isSubmitting: false
+    })
+  }
+
+  const handleCloseAdjustmentModal = () => {
+    setAdjustmentModal({
+      isOpen: false,
+      order: null,
+      adjustmentType: 'reversal',
+      amount: '',
+      originalPaymentId: '',
+      reason: '',
+      error: null,
+      invalidField: null,
+      isSubmitting: false
+    })
+  }
+
+  const handleConfirmAdjustment = async (e) => {
+    e.preventDefault()
+    if (!adjustmentModal.order || !isSuperadmin) return
+    const formEl = e.currentTarget
+
+    const absAmount = Number(adjustmentModal.amount)
+    if (Number.isNaN(absAmount) || absAmount <= 0) {
+      const msg = 'Adjustment amount must be greater than zero.'
+      setAdjustmentModal((prev) => ({ ...prev, error: msg, invalidField: 'amount' }))
+      focusFirstInvalidField(formEl, { amount: msg })
+      return
+    }
+
+    const signedAmount = adjustmentModal.adjustmentType === 'correction' ? absAmount : -absAmount
+    const prevPaid = Number(adjustmentModal.order.paid_amount || 0)
+    const totalAmt = Number(adjustmentModal.order.total_amount || 0)
+    const nextPaid = prevPaid + signedAmount
+
+    if (nextPaid < 0) {
+      const msg = `Adjustment would make paid amount negative (₹${nextPaid.toFixed(2)}).`
+      setAdjustmentModal((prev) => ({
+        ...prev,
+        error: msg,
+        invalidField: 'amount'
+      }))
+      focusFirstInvalidField(formEl, { amount: msg })
+      return
+    }
+
+    if (nextPaid > totalAmt) {
+      const msg = `Adjusted paid amount (₹${nextPaid.toFixed(2)}) cannot exceed order total (₹${totalAmt.toFixed(2)}).`
+      setAdjustmentModal((prev) => ({
+        ...prev,
+        error: msg,
+        invalidField: 'amount'
+      }))
+      focusFirstInvalidField(formEl, { amount: msg })
+      return
+    }
+
+    const cleanReason = adjustmentModal.reason.trim()
+    if (cleanReason.length < 5) {
+      const msg = 'Adjustment reason must be at least 5 characters.'
+      setAdjustmentModal((prev) => ({ ...prev, error: msg, invalidField: 'reason' }))
+      focusFirstInvalidField(formEl, { reason: msg })
+      return
+    }
+
+    setAdjustmentModal((prev) => ({ ...prev, isSubmitting: true, error: null, invalidField: null }))
+
+    try {
+      await adjustOrderPayment({
+        orderId: adjustmentModal.order.id,
+        adjustmentAmount: signedAmount,
+        adjustmentType: adjustmentModal.adjustmentType,
+        reason: cleanReason,
+        originalPaymentId:
+          adjustmentModal.adjustmentType !== 'correction' && adjustmentModal.originalPaymentId
+            ? adjustmentModal.originalPaymentId
+            : null
+      })
+
+      showToast(`Payment ${adjustmentModal.adjustmentType} recorded cleanly.`)
+      if (loadOrderDetails) {
+        await loadOrderDetails(adjustmentModal.order.id)
+      }
+      handleCloseAdjustmentModal()
+    } catch (err) {
+      console.error('Failed to adjust payment:', err)
+      const msg = err.message || 'Failed to record payment adjustment.'
+      const targetField = /reason/i.test(msg) ? 'reason' : 'amount'
+      setAdjustmentModal((prev) => ({
+        ...prev,
+        isSubmitting: false,
+        error: msg,
+        invalidField: targetField
+      }))
+      focusFirstInvalidField(formEl, { [targetField]: msg })
     }
   }
 
@@ -345,6 +477,7 @@ export default function AdminOrdersPage() {
   const handleConfirmFollowup = async (e) => {
     e.preventDefault()
     if (!followupModal.order || !canCreateFollowups) return
+    const formEl = e.currentTarget
 
     const remaining = calculateOutstandingBalance(followupModal.order)
     const modalSummary = computePaymentFollowupSummary(followupModal.order)
@@ -377,33 +510,43 @@ export default function AdminOrdersPage() {
     const cleanNotes = (followupModal.callNotes || '').trim()
     if (effectiveOutcome === FOLLOWUP_RESOLUTION_OUTCOMES.COMPLETED) {
       if (cleanNotes.length < 5) {
+        const msg = 'Please enter completion reason/notes (at least 5 characters) to mark follow-up completed.'
         setFollowupModal((prev) => ({
           ...prev,
-          error: 'Please enter completion reason/notes (at least 5 characters) to mark follow-up completed.'
+          error: msg
         }))
+        focusFirstInvalidField(formEl, { callNotes: msg })
         return
       }
     } else if (cleanNotes.length < 3) {
-      setFollowupModal((prev) => ({ ...prev, error: 'Please enter call notes (at least 3 characters).' }))
+      const msg = 'Please enter call notes (at least 3 characters).'
+      setFollowupModal((prev) => ({ ...prev, error: msg }))
+      focusFirstInvalidField(formEl, { callNotes: msg })
       return
     }
 
     if (hasAmt && (Number.isNaN(numAmt) || numAmt <= 0)) {
-      setFollowupModal((prev) => ({ ...prev, error: 'Promised amount must be greater than zero.' }))
+      const msg = 'Promised amount must be greater than zero.'
+      setFollowupModal((prev) => ({ ...prev, error: msg }))
+      focusFirstInvalidField(formEl, { promisedAmount: msg })
       return
     }
     if (hasAmt && numAmt > remaining) {
+      const msg = `Promised amount (₹${numAmt.toFixed(2)}) cannot exceed remaining balance (₹${remaining.toFixed(2)}).`
       setFollowupModal((prev) => ({
         ...prev,
-        error: `Promised amount (₹${numAmt.toFixed(2)}) cannot exceed remaining balance (₹${remaining.toFixed(2)}).`
+        error: msg
       }))
+      focusFirstInvalidField(formEl, { promisedAmount: msg })
       return
     }
     if (hasAmt && !followupModal.promisedDate) {
+      const msg = 'Promised payment date is required when recording a promised amount.'
       setFollowupModal((prev) => ({
         ...prev,
-        error: 'Promised payment date is required when recording a promised amount.'
+        error: msg
       }))
+      focusFirstInvalidField(formEl, { promisedDate: msg })
       return
     }
     if (
@@ -607,8 +750,11 @@ export default function AdminOrdersPage() {
   const handleConfirmDeletion = async (e) => {
     e.preventDefault()
     if (!deletionModal.order) return
+    const formEl = e.currentTarget
     if (!deletionModal.reason || deletionModal.reason.trim().length < 5) {
-      setDeletionModal((prev) => ({ ...prev, error: 'Reason must be at least 5 characters.' }))
+      const msg = 'Reason must be at least 5 characters.'
+      setDeletionModal((prev) => ({ ...prev, error: msg }))
+      focusFirstInvalidField(formEl, { reason: msg })
       return
     }
 
@@ -1055,6 +1201,7 @@ export default function AdminOrdersPage() {
 
   const handleExecuteAction = async (e) => {
     e.preventDefault()
+    const formEl = e.currentTarget
     const { type, order, notes } = actionModal
     setActionModal((prev) => ({ ...prev, isSubmitting: true, error: null }))
 
@@ -1080,6 +1227,7 @@ export default function AdminOrdersPage() {
       setSelectedOrder(null)
     } catch (err) {
       setActionModal((prev) => ({ ...prev, isSubmitting: false, error: err.message }))
+      focusFirstInvalidField(formEl, { notes: err.message })
     }
   }
 
@@ -2538,9 +2686,9 @@ export default function AdminOrdersPage() {
                           Balance Due: {displayOrder.total_amount != null ? `₹${currentBal.toFixed(2)}` : '—'}
                         </div>
                       </div>
-                      {/* Update Payment Button */}
-                      {currentBal > 0 && displayOrder.status !== 'cancelled' && isOrderEditor && (
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start' }}>
+                      {/* Update Payment & Adjust/Reverse Buttons */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-start', gap: '8px', flexWrap: 'wrap' }}>
+                        {currentBal > 0 && displayOrder.status !== 'cancelled' && isOrderEditor && (
                           <button
                             type="button"
                             className="btn-primary"
@@ -2555,8 +2703,27 @@ export default function AdminOrdersPage() {
                           >
                             ➕ Add Payment
                           </button>
-                        </div>
-                      )}
+                        )}
+                        {isSuperadmin && displayOrder.status !== 'cancelled' && !displayOrder.is_in_bin && !displayOrder.is_removed && (
+                          <button
+                            type="button"
+                            className="btn-outline"
+                            style={{
+                              padding: '8px 14px',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              borderRadius: '6px',
+                              cursor: 'pointer',
+                              borderColor: '#d97706',
+                              color: '#b45309',
+                              background: '#fffbeb'
+                            }}
+                            onClick={() => handleOpenAdjustmentModal(displayOrder)}
+                          >
+                            ⚖️ Adjust / Reverse Payment
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -2861,6 +3028,48 @@ export default function AdminOrdersPage() {
                     ) : (
                       <div style={{ background: '#f8fafc', padding: '12px', borderRadius: '6px', fontSize: '13px', color: '#64748b', fontStyle: 'italic', border: '1px solid #e2e8f0' }}>
                         No payment transaction history recorded.
+                      </div>
+                    )}
+
+                    {/* Append-Only Payment Adjustments / Reversals */}
+                    {Array.isArray(displayOrder.order_payment_adjustments) && displayOrder.order_payment_adjustments.length > 0 && (
+                      <div style={{ marginTop: '12px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '10px 12px' }}>
+                        <div style={{ fontWeight: 600, fontSize: '12px', color: '#92400e', marginBottom: '6px' }}>
+                          Payment Adjustments &amp; Reversals (Append-Only Ledger)
+                        </div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                          {displayOrder.order_payment_adjustments.map((adj) => {
+                            const adjDt = formatDateTimeParts(adj.created_at)
+                            const amt = Number(adj.adjustment_amount || 0)
+                            return (
+                              <div
+                                key={adj.id}
+                                style={{
+                                  display: 'flex',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'flex-start',
+                                  gap: '10px',
+                                  fontSize: '12px',
+                                  padding: '6px 8px',
+                                  background: '#ffffff',
+                                  borderRadius: '6px',
+                                  border: '1px solid #fef3c7'
+                                }}
+                              >
+                                <div>
+                                  <span style={{ fontWeight: 700, textTransform: 'uppercase', color: amt < 0 ? '#b91c1c' : '#15803d' }}>
+                                    {adj.adjustment_type} ({amt > 0 ? '+' : ''}₹{amt.toFixed(2)})
+                                  </span>
+                                  <div style={{ color: '#334155', marginTop: '2px' }}>{adj.reason}</div>
+                                </div>
+                                <div style={{ textAlign: 'right', color: '#64748b', fontSize: '11px', whiteSpace: 'nowrap' }}>
+                                  <div>{adj.adjusted_by_name || 'Super Admin'}</div>
+                                  <div>{adjDt.date} {adjDt.time}</div>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -3636,7 +3845,7 @@ export default function AdminOrdersPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleExecuteAction} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+              <form onSubmit={handleExecuteAction} noValidate style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
                 <div className="admin-modal-body" style={{ overflowY: 'auto', flex: 1, minHeight: 0, padding: '16px 20px' }}>
                   {actionModal.error && (
                     <div className="admin-banner-disclaimer" style={{ borderColor: '#ef4444', color: '#b91c1c', marginBottom: '12px' }}>
@@ -3653,7 +3862,8 @@ export default function AdminOrdersPage() {
                           : 'Cancellation Reason *'}
                     </label>
                     <textarea
-                      className="form-input"
+                      data-field="notes"
+                      className={`form-input ${actionModal.error ? 'ars-field-invalid' : ''}`}
                       rows="4"
                       placeholder={
                         actionModal.type === 'submit_completion'
@@ -3863,7 +4073,7 @@ export default function AdminOrdersPage() {
                 </button>
               </div>
 
-              <form onSubmit={handleConfirmPayment}>
+              <form onSubmit={handleConfirmPayment} noValidate>
                 <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '16px 20px' }}>
                   {paymentModal.error && (
                     <div
@@ -3909,7 +4119,8 @@ export default function AdminOrdersPage() {
                       min="0.01"
                       max={Math.max(0, Number(paymentModal.order.total_amount) - Number(paymentModal.order.paid_amount))}
                       step="0.01"
-                      className="form-input"
+                      data-field="amountReceived"
+                      className={`form-input ${paymentModal.error ? 'ars-field-invalid' : ''}`}
                       value={paymentModal.amountReceived}
                       onChange={(e) => setPaymentModal((prev) => ({ ...prev, amountReceived: e.target.value }))}
                       disabled={paymentModal.isSubmitting}
@@ -3996,6 +4207,204 @@ export default function AdminOrdersPage() {
           </div>
         )}
 
+        {/* Superadmin-Only Adjust / Reverse Payment Modal */}
+        {adjustmentModal.isOpen && adjustmentModal.order && isSuperadmin && (() => {
+          const ord = adjustmentModal.order
+          const curPaid = Number(ord.paid_amount || 0)
+          const totalAmt = Number(ord.total_amount || 0)
+          const absAmt = Number(adjustmentModal.amount) || 0
+          const signedAmt = adjustmentModal.adjustmentType === 'correction' ? absAmt : -absAmt
+          const nextPaid = curPaid + signedAmt
+          const nextBal = totalAmt - nextPaid
+          const liveOrd = orders.find((o) => o.id === ord.id) || ord
+          const origPayments = Array.isArray(liveOrd.order_payments) ? liveOrd.order_payments : []
+          const existingAdjs = Array.isArray(liveOrd.order_payment_adjustments) ? liveOrd.order_payment_adjustments : []
+          return (
+            <div className="admin-modal-overlay" role="dialog" aria-modal="true" aria-label="Adjust or Reverse Payment">
+              <div className="admin-modal-card" style={{ maxWidth: '500px', width: '92%' }}>
+                <div className="admin-modal-header">
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#0f172a' }}>
+                      Adjust / Reverse Payment — {ord.order_number}
+                    </h3>
+                    <div style={{ fontSize: '12px', color: '#64748b', marginTop: '2px' }}>
+                      Superadmin append-only ledger adjustment (preserves original payment rows)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="admin-modal-close"
+                    onClick={handleCloseAdjustmentModal}
+                    disabled={adjustmentModal.isSubmitting}
+                    aria-label="Close adjustment modal"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <form onSubmit={handleConfirmAdjustment} noValidate>
+                  <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {adjustmentModal.error && (
+                      <div
+                        style={{
+                          padding: '10px 12px',
+                          background: '#fef2f2',
+                          border: '1px solid #fecaca',
+                          borderRadius: '6px',
+                          fontSize: '13px',
+                          color: '#991b1b'
+                        }}
+                      >
+                        {adjustmentModal.error}
+                      </div>
+                    )}
+
+                    <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '13px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                        <span style={{ color: '#64748b' }}>Current Paid Amount:</span>
+                        <strong>₹{curPaid.toFixed(2)}</strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+                        <span style={{ color: '#64748b' }}>Adjustment:</span>
+                        <strong style={{ color: signedAmt < 0 ? '#b91c1c' : '#15803d' }}>
+                          {signedAmt >= 0 ? '+' : ''}₹{signedAmt.toFixed(2)}
+                        </strong>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #e2e8f0', paddingTop: '4px' }}>
+                        <span style={{ fontWeight: 600 }}>Resulting Paid / Balance Due:</span>
+                        <strong>₹{nextPaid.toFixed(2)} / ₹{nextBal.toFixed(2)}</strong>
+                      </div>
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="adj-type-select" className="form-label" style={{ fontWeight: 600 }}>
+                        Adjustment Type *
+                      </label>
+                      <select
+                        id="adj-type-select"
+                        className="form-select"
+                        value={adjustmentModal.adjustmentType}
+                        onChange={(e) =>
+                          setAdjustmentModal((prev) => ({
+                            ...prev,
+                            adjustmentType: e.target.value,
+                            originalPaymentId: e.target.value === 'correction' ? '' : prev.originalPaymentId
+                          }))
+                        }
+                        disabled={adjustmentModal.isSubmitting}
+                      >
+                        <option value="reversal">Reversal (Reduce paid amount)</option>
+                        <option value="refund">Refund (Reduce paid amount)</option>
+                        <option value="correction">Positive Correction (Increase paid amount)</option>
+                      </select>
+                    </div>
+
+                    {adjustmentModal.adjustmentType !== 'correction' && origPayments.length > 0 && (
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label htmlFor="adj-orig-payment" className="form-label">
+                          Link Original Payment (Optional)
+                        </label>
+                        <select
+                          id="adj-orig-payment"
+                          className="form-select"
+                          value={adjustmentModal.originalPaymentId}
+                          onChange={(e) => setAdjustmentModal((prev) => ({ ...prev, originalPaymentId: e.target.value }))}
+                          disabled={adjustmentModal.isSubmitting}
+                        >
+                          <option value="">General order-level reversal</option>
+                          {origPayments.map((p) => {
+                            const reversed = existingAdjs
+                              .filter((a) => a.original_payment_id === p.id && Number(a.adjustment_amount) < 0)
+                              .reduce((s, a) => s + Math.abs(Number(a.adjustment_amount)), 0)
+                            const unreversed = Math.max(0, Number(p.amount_received) - reversed)
+                            return (
+                              <option key={p.id} value={p.id} disabled={unreversed <= 0}>
+                                ₹{Number(p.amount_received).toFixed(2)} ({(p.payment_method || 'cash').toUpperCase()}) — Unreversed: ₹{unreversed.toFixed(2)}
+                              </option>
+                            )
+                          })}
+                        </select>
+                      </div>
+                    )}
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="adj-amount-input" className="form-label" style={{ fontWeight: 600 }}>
+                        Adjustment Amount (₹) *
+                      </label>
+                      <input
+                        id="adj-amount-input"
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        data-field="amount"
+                        className={`form-input ${adjustmentModal.invalidField === 'amount' ? 'ars-field-invalid' : ''}`}
+                        value={adjustmentModal.amount}
+                        onChange={(e) =>
+                          setAdjustmentModal((prev) => ({
+                            ...prev,
+                            amount: e.target.value,
+                            invalidField: prev.invalidField === 'amount' ? null : prev.invalidField,
+                            error: prev.invalidField === 'amount' ? null : prev.error
+                          }))
+                        }
+                        disabled={adjustmentModal.isSubmitting}
+                        required
+                        aria-invalid={adjustmentModal.invalidField === 'amount' ? 'true' : undefined}
+                        placeholder="Enter amount (e.g. 500)"
+                      />
+                    </div>
+
+                    <div className="form-group" style={{ margin: 0 }}>
+                      <label htmlFor="adj-reason-input" className="form-label" style={{ fontWeight: 600 }}>
+                        Mandatory Audit Reason *
+                      </label>
+                      <textarea
+                        id="adj-reason-input"
+                        data-field="reason"
+                        className={`form-input ${adjustmentModal.invalidField === 'reason' ? 'ars-field-invalid' : ''}`}
+                        rows="2"
+                        value={adjustmentModal.reason}
+                        onChange={(e) =>
+                          setAdjustmentModal((prev) => ({
+                            ...prev,
+                            reason: e.target.value,
+                            invalidField: prev.invalidField === 'reason' ? null : prev.invalidField,
+                            error: prev.invalidField === 'reason' ? null : prev.error
+                          }))
+                        }
+                        disabled={adjustmentModal.isSubmitting}
+                        required
+                        aria-invalid={adjustmentModal.invalidField === 'reason' ? 'true' : undefined}
+                        placeholder="Explain why this payment is being adjusted or reversed (min 5 chars)"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="admin-modal-footer" style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button
+                      type="button"
+                      className="btn-outline"
+                      onClick={handleCloseAdjustmentModal}
+                      disabled={adjustmentModal.isSubmitting}
+                      style={{ minHeight: '40px', padding: '8px 16px', fontSize: '13px' }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={adjustmentModal.isSubmitting}
+                      style={{ minHeight: '40px', padding: '8px 18px', fontSize: '13px', fontWeight: 600 }}
+                    >
+                      {adjustmentModal.isSubmitting ? 'Saving...' : 'Confirm Adjustment'}
+                    </button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          )
+        })()}
+
         {/* Order-Level Append-Only Notepad Modal (Every role with Order Details access) */}
         {notepadOrderId && (() => {
           const notepadOrder =
@@ -4055,7 +4464,7 @@ export default function AdminOrdersPage() {
                   </button>
                 </div>
 
-                <form onSubmit={handleConfirmFollowup} style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+                <form onSubmit={handleConfirmFollowup} noValidate style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
                   <div className="admin-modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '12px', padding: '16px 20px', overflowY: 'auto', flex: 1, minHeight: 0 }}>
 
                     <div style={{ background: '#f8fafc', padding: '10px 12px', borderRadius: '6px', border: '1px solid #e2e8f0', fontSize: '12.5px' }}>
@@ -4159,6 +4568,7 @@ export default function AdminOrdersPage() {
                             min="0.01"
                             max={modalBalance}
                             step="0.01"
+                            data-field="promisedAmount"
                             className="form-input"
                             value={followupModal.promisedAmount}
                             onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedAmount: e.target.value }))}
@@ -4178,6 +4588,7 @@ export default function AdminOrdersPage() {
                           <input
                             id="followup-promised-date"
                             type="date"
+                            data-field="promisedDate"
                             className="form-input"
                             value={followupModal.promisedDate}
                             onChange={(e) => setFollowupModal((prev) => ({ ...prev, promisedDate: e.target.value }))}
@@ -4239,6 +4650,7 @@ export default function AdminOrdersPage() {
                       </label>
                       <textarea
                         id="followup-call-notes"
+                        data-field="callNotes"
                         className="form-input"
                         rows="3"
                         value={followupModal.callNotes}
@@ -4429,7 +4841,7 @@ export default function AdminOrdersPage() {
                 ×
               </button>
             </div>
-            <form onSubmit={handleConfirmDeletion}>
+            <form onSubmit={handleConfirmDeletion} noValidate>
               <div className="admin-modal-body" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 {deletionModal.error && (
                   <div style={{ padding: '8px 12px', background: '#fee2e2', color: '#b91c1c', borderRadius: '6px', fontSize: '12px' }}>
@@ -4463,7 +4875,8 @@ export default function AdminOrdersPage() {
                   <textarea
                     rows="3"
                     required
-                    className="form-input"
+                    data-field="reason"
+                    className={`form-input ${deletionModal.error ? 'ars-field-invalid' : ''}`}
                     value={deletionModal.reason}
                     onChange={(e) => setDeletionModal((prev) => ({ ...prev, reason: e.target.value }))}
                     placeholder="Provide explicit operational context for audit records..."
