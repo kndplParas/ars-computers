@@ -6,6 +6,7 @@ import path from 'node:path'
 import {
   getISTYearMonth,
   getEnquiryCompletionDate,
+  isEligibleCompletedEnquiry,
   getOrderCompletionDate,
   getBillingFinalizationDate,
   sortRecordsByCompletionDesc,
@@ -377,4 +378,72 @@ test('Phase 44: current IST month heading shows (0 Enquiries) when empty or only
     janBoundary.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
     ['JANUARY 2027 (0 Enquiries)', 'DECEMBER 2026 (1 Enquiry)', 'dec-1', 'OCTOBER 2026 (2 Enquiries)', 'oct-2', 'oct-1']
   )
+})
+
+test('Phase 48: Completed badge count equals filtered completed records and sum of month counts across all 6 production categories', () => {
+  const dataset = [
+    // 3 genuinely completed enquiries (including archived & non-archived, plus normalized status)
+    { id: 'c1', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-28T16:30:00Z' },
+    { id: 'c2', status: ' COMPLETED ', is_archived: false, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-15T12:00:00Z' },
+    { id: 'c3', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-05T10:00:00Z' },
+    // 44 archived 'new' records
+    ...Array.from({ length: 44 }, (_, i) => ({
+      id: `arch-new-${i}`,
+      status: 'new',
+      is_archived: true,
+      is_removed: false,
+      is_in_bin: false,
+      completion_approved_at: null
+    })),
+    // 2 archived 'in_progress' records
+    { id: 'arch-ip-1', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
+    { id: 'arch-ip-2', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
+    // 2 archived 'quoted' records
+    { id: 'arch-q-1', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
+    { id: 'arch-q-2', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
+    // 1 non-archived 'in_progress' record with stale completion_approved_at
+    { id: 'stale-ip', status: 'in_progress', previous_status: 'in_progress', is_archived: false, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-30T10:00:00Z' },
+    // Extra boundary exclusions: closed, rejected, binned, removed, missing approval date
+    { id: 'closed-1', status: 'closed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
+    { id: 'rej-1', status: 'rejected', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
+    { id: 'bin-1', status: 'completed', is_archived: true, is_removed: false, is_in_bin: true, completion_approved_at: '2026-10-29T10:00:00Z' },
+    { id: 'rem-1', status: 'completed', is_archived: true, is_removed: true, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
+    { id: 'no-date', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null }
+  ]
+
+  const badgeCount = dataset.filter((e) => isEligibleCompletedEnquiry(e)).length
+  const filteredCompleted = sortRecordsByCompletionDesc(
+    dataset.filter((e) => isEligibleCompletedEnquiry(e)),
+    getEnquiryCompletionDate
+  )
+  const grouped = buildMonthGroupedRows(filteredCompleted, {
+    allMatchingRecords: filteredCompleted,
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    alwaysIncludeCurrentMonth: true,
+    currentDate: new Date('2026-12-19T10:00:00Z')
+  })
+
+  const sumOfMonthCounts = grouped
+    .filter((r) => r.type === 'heading')
+    .reduce((acc, h) => acc + h.count, 0)
+
+  assert.equal(badgeCount, 3)
+  assert.equal(filteredCompleted.length, 3)
+  assert.equal(sumOfMonthCounts, 3)
+  assert.equal(badgeCount, filteredCompleted.length)
+  assert.equal(badgeCount, sumOfMonthCounts)
+  assert.deepEqual(
+    grouped.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['DECEMBER 2026 (0 Enquiries)', 'OCTOBER 2026 (3 Enquiries)', 'c1', 'c2', 'c3']
+  )
+
+  // Verify AdminEnquiriesPage uses isEligibleCompletedEnquiry for both badge and filter
+  const pageSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'src/pages/admin/AdminEnquiriesPage.jsx'),
+    'utf8'
+  )
+  assert.match(pageSrc, /const completedCount = enquiries\.filter\(\(e\) => isEligibleCompletedEnquiry\(e\)\)\.length/)
+  assert.match(pageSrc, /effectiveWorkflowTab === 'completed'\)\s*\{\s*if \(!isEligibleCompletedEnquiry\(item\)\) return false/)
 })

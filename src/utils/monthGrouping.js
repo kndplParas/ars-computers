@@ -68,18 +68,28 @@ export function getISTYearMonth(dateInput) {
 
 /**
  * Authoritative completion date for a genuinely completed enquiry.
- * Eligible only when status === 'completed', not removed/in-bin, and
- * completion_approved_at is a valid timestamp.
+ * Eligible only when normalized status === 'completed', not removed/in-bin,
+ * and completion_approved_at is a valid timestamp (regardless of is_archived).
  * Never uses created_at, archived_at, service_completed_at, or completed_at.
  */
 export function getEnquiryCompletionDate(enquiry) {
   if (!enquiry || typeof enquiry !== 'object') return null
-  if (enquiry.is_removed || enquiry.is_in_bin || enquiry.status === 'in_bin') return null
-  if (enquiry.status !== 'completed') return null
+  if (enquiry.is_removed === true || enquiry.is_in_bin === true) return null
+  const normalizedStatus = String(enquiry.status || '').toLowerCase().trim()
+  if (normalizedStatus !== 'completed') return null
   if (!enquiry.completion_approved_at) return null
 
   const parsed = getISTYearMonth(enquiry.completion_approved_at)
   return parsed ? enquiry.completion_approved_at : null
+}
+
+/**
+ * Single shared eligibility predicate for genuinely completed enquiries.
+ * Used identically by Completed tab badge, Completed tab filter, month grouping,
+ * and completed totals.
+ */
+export function isEligibleCompletedEnquiry(enquiry) {
+  return getEnquiryCompletionDate(enquiry) !== null
 }
 
 /**

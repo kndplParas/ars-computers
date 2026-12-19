@@ -11,6 +11,7 @@ import { focusFirstInvalidField } from '../../utils/formValidation'
 import {
   buildMonthGroupedRows,
   getEnquiryCompletionDate,
+  isEligibleCompletedEnquiry,
   sortRecordsByCompletionDesc
 } from '../../utils/monthGrouping'
 import {
@@ -439,12 +440,8 @@ export default function AdminEnquiriesPage() {
       return e.assigned_employee_id === adminUser?.id && (e.status === 'returned_for_rework' || c.isOverdue)
     }).length
 
-    // 4. Completed: completed, approved, closed, rejected, archived
-    const completedCount = enquiries.filter((e) => {
-      if (e.is_removed || e.is_in_bin || e.status === 'in_bin') return false
-      const c = classifyEnquiry(e)
-      return c.isCompleted || e.is_archived || ['closed', 'rejected'].includes(e.status)
-    }).length
+    // 4. Completed: strictly genuinely completed enquiries (matches Completed tab filter 1:1)
+    const completedCount = enquiries.filter((e) => isEligibleCompletedEnquiry(e)).length
 
     return {
       new: newCount,
@@ -491,8 +488,7 @@ export default function AdminEnquiriesPage() {
           if (!isEmpAction) return false
         }
       } else if (effectiveWorkflowTab === 'completed') {
-        if (isRemoved || isInBin || item.status !== 'completed') return false
-        if (!getEnquiryCompletionDate(item)) return false
+        if (!isEligibleCompletedEnquiry(item)) return false
       } else if (effectiveWorkflowTab === 'all_active') {
         if (item.is_archived || isInBin) return false
       } else if (effectiveWorkflowTab === 'pending_completion') {
@@ -512,7 +508,7 @@ export default function AdminEnquiriesPage() {
       // 1b. Smart Dashboard Click-Through Filters
       if (dashboardFilter === 'today' && !c.isToday) return false
       if (dashboardFilter === 'pending' && !c.isPending) return false
-      if (dashboardFilter === 'completed' && !c.isCompleted) return false
+      if (dashboardFilter === 'completed' && !isEligibleCompletedEnquiry(item)) return false
       if (dashboardFilter === 'unassigned' && !c.isUnassigned) return false
       if (dashboardFilter === 'overdue' && !c.isOverdue) return false
 
