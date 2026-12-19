@@ -52,11 +52,21 @@ test('getEnquiryCompletionDate excludes non-completed records and never substitu
     null
   )
 
-  // Pending, archived, closed, rejected, binned, removed are excluded
+  // Head-approved completed enquiries have is_archived: true and must retain their completion timestamp
+  assert.equal(
+    getEnquiryCompletionDate({
+      status: 'completed',
+      is_archived: true,
+      completion_approved_at: '2026-12-01T10:00:00Z'
+    }),
+    '2026-12-01T10:00:00Z'
+  )
+
+  // Pending, non-completed archived, closed, rejected, binned, removed are excluded
   for (const excluded of [
     { status: 'in_progress', completion_approved_at: null },
-    { status: 'completed', is_archived: true, completion_approved_at: '2026-12-01T10:00:00Z' },
-    { status: 'closed', completion_approved_at: null },
+    { status: 'new', is_archived: true, completion_approved_at: null },
+    { status: 'closed', is_archived: true, completion_approved_at: null },
     { status: 'rejected', completion_approved_at: null },
     { status: 'completed', is_in_bin: true, completion_approved_at: '2026-12-01T10:00:00Z' },
     { status: 'completed', is_removed: true, completion_approved_at: '2026-12-01T10:00:00Z' }
@@ -173,4 +183,103 @@ test('All three admin pages wire compact monthGrouping headings cleanly without 
     assert.match(content, /monthGrouping/, `${rel} should import monthGrouping`)
     assert.match(content, /ars-month-group-row/, `${rel} should render .ars-month-group-row`)
   }
+})
+
+test('Enquiries Completed tab chronological ordering: months newest-first (March > Feb > Jan), within-month DESC, multi-year & Dec-Jan IST boundaries', () => {
+  // Unsorted historical enquiries on initial load (including Head-approved is_archived: true)
+  const historical = [
+    { id: 'jan-early', status: 'completed', is_archived: true, completion_approved_at: '2026-01-05T09:00:00Z', created_at: '2026-01-01T00:00:00Z' },
+    { id: 'mar-early', status: 'completed', is_archived: true, completion_approved_at: '2026-03-04T08:00:00Z', created_at: '2026-01-02T00:00:00Z' },
+    { id: 'dec-2025', status: 'completed', is_archived: true, completion_approved_at: '2025-12-20T10:00:00Z', created_at: '2025-12-01T00:00:00Z' },
+    { id: 'feb-late', status: 'completed', is_archived: true, completion_approved_at: '2026-02-22T15:00:00Z', created_at: '2026-01-03T00:00:00Z' },
+    { id: 'jan-ist-cross', status: 'completed', is_archived: true, completion_approved_at: '2026-12-31T18:30:00Z', created_at: '2026-12-15T00:00:00Z' }, // 2027-01-01 00:00 IST
+    { id: 'mar-late', status: 'completed', is_archived: true, completion_approved_at: '2026-03-28T17:00:00Z', created_at: '2026-01-04T00:00:00Z' },
+    { id: 'feb-early', status: 'completed', is_archived: true, completion_approved_at: '2026-02-03T11:00:00Z', created_at: '2026-01-05T00:00:00Z' },
+    { id: 'dec-2026', status: 'completed', is_archived: true, completion_approved_at: '2026-12-31T18:29:59Z', created_at: '2026-12-10T00:00:00Z' }, // 2026-12-31 23:59:59 IST
+    { id: 'jan-late', status: 'completed', is_archived: true, completion_approved_at: '2026-01-25T12:00:00Z', created_at: '2026-01-06T00:00:00Z' }
+  ]
+
+  const sorted = sortRecordsByCompletionDesc(historical, getEnquiryCompletionDate)
+  const rows = buildMonthGroupedRows(sorted, {
+    allMatchingRecords: sorted,
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE'
+  })
+
+  assert.deepEqual(
+    rows.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    [
+      'JANUARY 2027 (1 Enquiry)',
+      'jan-ist-cross',
+      'DECEMBER 2026 (1 Enquiry)',
+      'dec-2026',
+      'MARCH 2026 (2 Enquiries)',
+      'mar-late',
+      'mar-early',
+      'FEBRUARY 2026 (2 Enquiries)',
+      'feb-late',
+      'feb-early',
+      'JANUARY 2026 (2 Enquiries)',
+      'jan-late',
+      'jan-early',
+      'DECEMBER 2025 (1 Enquiry)',
+      'dec-2025'
+    ]
+  )
+})
+
+test('Enquiries Completed tab handles newly completed, reopened, search/filter, and pre-pagination sorting', () => {
+  let state = [
+    { id: 'e-feb', customer_name: 'Alpha', status: 'completed', is_archived: true, completion_approved_at: '2026-02-10T10:00:00Z', created_at: '2026-02-01T00:00:00Z' },
+    { id: 'e-mar-1', customer_name: 'Alpha', status: 'completed', is_archived: true, completion_approved_at: '2026-03-05T10:00:00Z', created_at: '2026-01-01T00:00:00Z' },
+    { id: 'e-active', customer_name: 'Alpha', status: 'completion_requested', is_archived: false, completion_approved_at: null, created_at: '2026-03-01T00:00:00Z' }
+  ]
+
+  const computeCompletedView = (list, { query = '', page = 1, pageSize = 25 } = {}) => {
+    const filtered = list.filter((item) => {
+      const isFinished = item.status === 'completed' || Boolean(item.completion_approved_at) || item.is_archived || ['closed', 'rejected'].includes(item.status)
+      if (!isFinished || item.is_in_bin || item.is_removed) return false
+      if (query && !item.customer_name.toLowerCase().includes(query.toLowerCase())) return false
+      return true
+    })
+    const sorted = sortRecordsByCompletionDesc(filtered, getEnquiryCompletionDate)
+    const slice = sorted.slice((page - 1) * pageSize, page * pageSize)
+    return buildMonthGroupedRows(slice, {
+      allMatchingRecords: sorted,
+      getDateFn: getEnquiryCompletionDate,
+      nounSingular: 'Enquiry',
+      nounPlural: 'Enquiries',
+      unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE'
+    })
+  }
+
+  // Newly completed enquiry moves to top of March 2026 & updates count
+  state = state.map((e) =>
+    e.id === 'e-active'
+      ? { ...e, status: 'completed', is_archived: true, completion_approved_at: '2026-03-29T12:00:00Z' }
+      : e
+  )
+  assert.deepEqual(
+    computeCompletedView(state).map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['MARCH 2026 (2 Enquiries)', 'e-active', 'e-mar-1', 'FEBRUARY 2026 (1 Enquiry)', 'e-feb']
+  )
+
+  // Pagination (pageSize=1, page=1) sorts complete filtered dataset before slicing & preserves full month count (2 Enquiries)
+  assert.deepEqual(
+    computeCompletedView(state, { query: 'alpha', page: 1, pageSize: 1 }).map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['MARCH 2026 (2 Enquiries)', 'e-active']
+  )
+
+  // Reopened enquiry leaves Completed group & updates March count back to 1
+  state = state.map((e) =>
+    e.id === 'e-active'
+      ? { ...e, status: 'in_progress', is_archived: false, completion_approved_at: null }
+      : e
+  )
+  assert.deepEqual(
+    computeCompletedView(state).map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['MARCH 2026 (1 Enquiry)', 'e-mar-1', 'FEBRUARY 2026 (1 Enquiry)', 'e-feb']
+  )
 })

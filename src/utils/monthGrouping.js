@@ -68,12 +68,13 @@ export function getISTYearMonth(dateInput) {
 
 /**
  * Authoritative completion date for a genuinely completed enquiry.
- * Never uses created_at and excludes archived, closed, rejected, binned, or removed records.
+ * Never uses created_at and excludes non-completed archived, closed, rejected,
+ * binned, or removed records (Head-approved completed enquiries have is_archived = true).
  */
 export function getEnquiryCompletionDate(enquiry) {
   if (!enquiry || typeof enquiry !== 'object') return null
   if (enquiry.is_removed || enquiry.is_in_bin || enquiry.status === 'in_bin') return null
-  if (enquiry.is_archived || ['closed', 'rejected'].includes(enquiry.status)) return null
+  if (['closed', 'rejected'].includes(enquiry.status)) return null
 
   const isCompleted =
     enquiry.status === 'completed' ||
