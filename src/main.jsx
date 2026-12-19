@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import './App.css'
 import './styles/formValidation.css'
+import './styles/monthGrouping.css'
 import App from './App.jsx'
 
 // Centralized Vite chunk recovery for deployment transitions

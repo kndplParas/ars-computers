@@ -5,6 +5,11 @@ import { useAdminData } from '../../context/adminDataContext'
 import { useAdminAuth } from '../../context/adminAuthContext'
 import { focusFirstInvalidField } from '../../utils/formValidation'
 import {
+  buildMonthGroupedRows,
+  getOrderCompletionDate,
+  sortRecordsByCompletionDesc
+} from '../../utils/monthGrouping'
+import {
   downloadMonthlySalesExcel,
   filterOrdersByReportingMonth,
   calculateMonthlyCycleMetrics,
@@ -1154,8 +1159,20 @@ export default function AdminOrdersPage() {
       return true
     })
 
-    return sortOrdersAscending(list)
+    return activeTab === 'completed'
+      ? sortRecordsByCompletionDesc(list, getOrderCompletionDate)
+      : sortOrdersAscending(list)
   }, [cycleOrders, activeTab, paymentFilter, followupFilter, canViewFollowups, searchQuery])
+
+  const completedOrderRows = useMemo(() => {
+    if (activeTab !== 'completed') return []
+    return buildMonthGroupedRows(filteredOrders, {
+      getDateFn: getOrderCompletionDate,
+      nounSingular: 'Order',
+      nounPlural: 'Orders',
+      unscheduledLabel: 'MISSING COMPLETION DATE'
+    })
+  }, [activeTab, filteredOrders])
 
   // Monthly Report Count
   const eligibleExportCount = useMemo(
@@ -1673,7 +1690,18 @@ export default function AdminOrdersPage() {
                     </td>
                   </tr>
                 ) : (
-                  filteredOrders.map((o) => {
+                  (activeTab === 'completed'
+                    ? completedOrderRows
+                    : filteredOrders.map((o) => ({ type: 'item', key: o.id, item: o }))
+                  ).map((row) => {
+                    if (row.type === 'heading') {
+                      return (
+                        <tr key={row.key} className="ars-month-group-row">
+                          <td colSpan={canViewFollowups ? 10 : 9}>{row.label}</td>
+                        </tr>
+                      )
+                    }
+                    const o = row.item
                     const dateParts = formatDateTimeParts(o.created_at)
                     const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
                     const followupPill = canViewFollowups ? getFollowupListPillInfo(followupSummary) : null
@@ -1895,7 +1923,18 @@ export default function AdminOrdersPage() {
                 No sales orders found in this view.
               </div>
             ) : (
-              filteredOrders.map((o) => {
+              (activeTab === 'completed'
+                ? completedOrderRows
+                : filteredOrders.map((o) => ({ type: 'item', key: o.id, item: o }))
+              ).map((row) => {
+                if (row.type === 'heading') {
+                  return (
+                    <div key={row.key} className="ars-month-group-heading">
+                      {row.label}
+                    </div>
+                  )
+                }
+                const o = row.item
                 const dateParts = formatDateTimeParts(o.created_at)
                 const followupSummary = canViewFollowups ? computePaymentFollowupSummary(o) : null
                 const followupPill = canViewFollowups ? getFollowupListPillInfo(followupSummary) : null

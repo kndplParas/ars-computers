@@ -9,6 +9,11 @@ import { parseServiceEnquiry } from '../../utils/serviceEnquiryHelper'
 import { formatJobDispatchText, buildWhatsAppDispatchUrl } from '../../utils/jobDispatchFormatter'
 import { focusFirstInvalidField } from '../../utils/formValidation'
 import {
+  buildMonthGroupedRows,
+  getEnquiryCompletionDate,
+  sortRecordsByCompletionDesc
+} from '../../utils/monthGrouping'
+import {
   formatEnquiryCustomerDispatch,
   formatEnquiryDetailsForCopy,
   buildUnifiedTimeline,
@@ -451,7 +456,7 @@ export default function AdminEnquiriesPage() {
 
   // --- Filtered Enquiries (Tab + Search + Filters) ---
   const filteredEnquiries = useMemo(() => {
-    return enquiries.filter((item) => {
+    const list = enquiries.filter((item) => {
       const isInBin = Boolean(item.is_in_bin || item.status === 'in_bin')
       const isRemoved = Boolean(item.is_removed)
       const c = classifyEnquiry(item)
@@ -590,6 +595,9 @@ export default function AdminEnquiriesPage() {
 
       return matchesSearch && matchesStatus && matchesCategory && matchesDate
     })
+    return effectiveWorkflowTab === 'completed'
+      ? sortRecordsByCompletionDesc(list, getEnquiryCompletionDate)
+      : list
   }, [enquiries, effectiveWorkflowTab, searchQuery, statusFilter, categoryFilter, dateFilter, dashboardFilter, staffFilter, isSuperadmin, adminUser?.id])
 
   // Step 2: Client-side Paginated Slice
@@ -608,6 +616,17 @@ export default function AdminEnquiriesPage() {
     const start = (currentPage - 1) * size
     return filteredEnquiries.slice(start, start + size)
   }, [filteredEnquiries, currentPage, pageSize])
+
+  const completedGroupedRows = useMemo(() => {
+    if (effectiveWorkflowTab !== 'completed') return []
+    return buildMonthGroupedRows(paginatedEnquiries, {
+      allMatchingRecords: filteredEnquiries,
+      getDateFn: getEnquiryCompletionDate,
+      nounSingular: 'Enquiry',
+      nounPlural: 'Enquiries',
+      unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE'
+    })
+  }, [effectiveWorkflowTab, paginatedEnquiries, filteredEnquiries])
 
   const eligibleEnquiriesInView = useMemo(
     () => filteredEnquiries.filter((enq) => isEnquiryEligibleForRemoval(enq)),
@@ -3021,7 +3040,20 @@ export default function AdminEnquiriesPage() {
                   </td>
                 </tr>
               ) : (
-                paginatedEnquiries.map((enq) => {
+                (effectiveWorkflowTab === 'completed'
+                  ? completedGroupedRows
+                  : paginatedEnquiries.map((enq) => ({ type: 'item', key: enq.id, item: enq }))
+                ).map((row) => {
+                  if (row.type === 'heading') {
+                    return (
+                      <tr key={row.key} className="ars-month-group-row">
+                        <td colSpan={isSuperadmin && activeWorkflowTab !== 'removed' ? 9 : 8}>
+                          {row.label}
+                        </td>
+                      </tr>
+                    )
+                  }
+                  const enq = row.item
                   const statusMeta = getStatusMeta(enq.status)
                   const customerName = enq.customer_name || enq.name || 'Anonymous Customer'
                   const isPendingRejection = enq.status === 'rejection_requested'
@@ -3513,7 +3545,18 @@ export default function AdminEnquiriesPage() {
           {totalFilteredRecords === 0 ? (
             renderEmptyState(true)
           ) : (
-            paginatedEnquiries.map((enq) => {
+            (effectiveWorkflowTab === 'completed'
+              ? completedGroupedRows
+              : paginatedEnquiries.map((enq) => ({ type: 'item', key: enq.id, item: enq }))
+            ).map((row) => {
+              if (row.type === 'heading') {
+                return (
+                  <div key={row.key} className="ars-month-group-heading">
+                    {row.label}
+                  </div>
+                )
+              }
+              const enq = row.item
               const statusMeta = getStatusMeta(enq.status)
               const customerName = enq.customer_name || enq.name || 'Anonymous Customer'
               const isPendingRejection = enq.status === 'rejection_requested'

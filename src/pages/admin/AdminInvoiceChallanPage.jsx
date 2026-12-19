@@ -15,6 +15,11 @@ import {
   filterBillingDocuments,
   formatBillingINR
 } from '../../utils/invoiceChallanHelper'
+import {
+  buildMonthGroupedRows,
+  getBillingFinalizationDate,
+  sortRecordsByCompletionDesc
+} from '../../utils/monthGrouping'
 
 function formatShortDate(iso) {
   if (!iso) return '—'
@@ -85,14 +90,31 @@ export default function AdminInvoiceChallanPage({ initialDocuments = [] } = {}) 
 
   const filteredDocuments = useMemo(() => {
     const baseList = registerTab === 'bin' ? binDocuments : activeDocuments
-    return filterBillingDocuments(baseList, {
+    const list = filterBillingDocuments(baseList, {
       searchQuery,
       documentType: typeFilter,
       sourceType: sourceFilter,
       status: registerTab === 'bin' ? 'cancelled' : 'issued',
       dateFilter
     })
+    return registerTab === 'active'
+      ? sortRecordsByCompletionDesc(list, getBillingFinalizationDate)
+      : list
   }, [registerTab, activeDocuments, binDocuments, searchQuery, typeFilter, sourceFilter, dateFilter])
+
+  const groupedActiveDocuments = useMemo(() => {
+    if (registerTab !== 'active') return []
+    const nounSingular =
+      typeFilter === 'challan' ? 'Challan' : typeFilter === 'invoice' ? 'Invoice' : 'Document'
+    const nounPlural =
+      typeFilter === 'challan' ? 'Challans' : typeFilter === 'invoice' ? 'Invoices' : 'Documents'
+    return buildMonthGroupedRows(filteredDocuments, {
+      getDateFn: getBillingFinalizationDate,
+      nounSingular,
+      nounPlural,
+      unscheduledLabel: 'MISSING ISSUE DATE'
+    })
+  }, [registerTab, filteredDocuments, typeFilter])
 
   const metrics = useMemo(() => {
     const total = activeDocuments.length
@@ -330,7 +352,18 @@ export default function AdminInvoiceChallanPage({ initialDocuments = [] } = {}) 
                 </tr>
               </thead>
               <tbody>
-                {filteredDocuments.map((doc) => {
+                {(registerTab === 'active'
+                  ? groupedActiveDocuments
+                  : filteredDocuments.map((doc) => ({ type: 'item', key: doc.id, item: doc }))
+                ).map((row) => {
+                  if (row.type === 'heading') {
+                    return (
+                      <tr key={row.key} className="ars-month-group-row">
+                        <td colSpan={10}>{row.label}</td>
+                      </tr>
+                    )
+                  }
+                  const doc = row.item
                   const isCancelled = String(doc.status || '').toLowerCase().trim() === 'cancelled'
                   const isInvoice = String(doc.document_type || '').toLowerCase().trim() === 'invoice'
                   const showReceived = shouldShowInvoiceReceivedButton(adminUser, doc)
