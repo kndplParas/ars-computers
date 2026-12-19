@@ -68,20 +68,18 @@ export function getISTYearMonth(dateInput) {
 
 /**
  * Authoritative completion date for a genuinely completed enquiry.
- * Never uses created_at and excludes non-completed archived, closed, rejected,
- * binned, or removed records (Head-approved completed enquiries have is_archived = true).
+ * Eligible only when status === 'completed', not removed/in-bin, and
+ * completion_approved_at is a valid timestamp.
+ * Never uses created_at, archived_at, service_completed_at, or completed_at.
  */
 export function getEnquiryCompletionDate(enquiry) {
   if (!enquiry || typeof enquiry !== 'object') return null
   if (enquiry.is_removed || enquiry.is_in_bin || enquiry.status === 'in_bin') return null
-  if (['closed', 'rejected'].includes(enquiry.status)) return null
+  if (enquiry.status !== 'completed') return null
+  if (!enquiry.completion_approved_at) return null
 
-  const isCompleted =
-    enquiry.status === 'completed' ||
-    (enquiry.completion_approved_at !== null && enquiry.completion_approved_at !== undefined)
-  if (!isCompleted) return null
-
-  return enquiry.completion_approved_at || enquiry.completed_at || null
+  const parsed = getISTYearMonth(enquiry.completion_approved_at)
+  return parsed ? enquiry.completion_approved_at : null
 }
 
 /**
@@ -146,14 +144,18 @@ export function buildMonthGroupedRows(
     getDateFn,
     nounSingular = 'Record',
     nounPlural = 'Records',
-    unscheduledLabel = 'OTHER / UNSCHEDULED COMPLETION DATE'
+    unscheduledLabel = 'OTHER / UNSCHEDULED COMPLETION DATE',
+    alwaysIncludeCurrentMonth = false,
+    currentDate = new Date()
   } = {}
 ) {
-  if (!Array.isArray(visibleRecords) || visibleRecords.length === 0 || typeof getDateFn !== 'function') {
+  if (typeof getDateFn !== 'function') return []
+  const safeVisible = Array.isArray(visibleRecords) ? visibleRecords : []
+  if (safeVisible.length === 0 && !alwaysIncludeCurrentMonth) {
     return []
   }
 
-  const countSource = Array.isArray(allMatchingRecords) ? allMatchingRecords : visibleRecords
+  const countSource = Array.isArray(allMatchingRecords) ? allMatchingRecords : safeVisible
   const monthCounts = new Map()
   let unscheduledCount = 0
 
@@ -169,7 +171,20 @@ export function buildMonthGroupedRows(
   const rows = []
   let lastGroupKey = null
 
-  for (const item of visibleRecords) {
+  if (alwaysIncludeCurrentMonth) {
+    const currentYm = getISTYearMonth(currentDate)
+    if (currentYm && !monthCounts.has(currentYm.key)) {
+      rows.push({
+        type: 'heading',
+        key: `month-${currentYm.key}`,
+        monthKey: currentYm.key,
+        count: 0,
+        label: `${currentYm.label} (0 ${nounPlural})`
+      })
+    }
+  }
+
+  for (const item of safeVisible) {
     const ym = getISTYearMonth(getDateFn(item))
     const groupKey = ym ? ym.key : '__unscheduled__'
 

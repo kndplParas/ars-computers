@@ -491,8 +491,8 @@ export default function AdminEnquiriesPage() {
           if (!isEmpAction) return false
         }
       } else if (effectiveWorkflowTab === 'completed') {
-        const isFinished = c.isCompleted || item.is_archived || ['closed', 'rejected'].includes(item.status)
-        if (!isFinished || isInBin) return false
+        if (isRemoved || isInBin || item.status !== 'completed') return false
+        if (!getEnquiryCompletionDate(item)) return false
       } else if (effectiveWorkflowTab === 'all_active') {
         if (item.is_archived || isInBin) return false
       } else if (effectiveWorkflowTab === 'pending_completion') {
@@ -624,9 +624,10 @@ export default function AdminEnquiriesPage() {
       getDateFn: getEnquiryCompletionDate,
       nounSingular: 'Enquiry',
       nounPlural: 'Enquiries',
-      unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE'
+      unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE',
+      alwaysIncludeCurrentMonth: currentPage === 1
     })
-  }, [effectiveWorkflowTab, paginatedEnquiries, filteredEnquiries])
+  }, [effectiveWorkflowTab, paginatedEnquiries, filteredEnquiries, currentPage])
 
   const eligibleEnquiriesInView = useMemo(
     () => filteredEnquiries.filter((enq) => isEnquiryEligibleForRemoval(enq)),
@@ -3034,11 +3035,20 @@ export default function AdminEnquiriesPage() {
             </thead>
             <tbody>
               {totalFilteredRecords === 0 ? (
-                <tr>
-                  <td colSpan={isSuperadmin && activeWorkflowTab !== 'removed' ? 9 : 8}>
-                    {renderEmptyState(false)}
-                  </td>
-                </tr>
+                <>
+                  {effectiveWorkflowTab === 'completed' && completedGroupedRows.map((row) => (
+                    <tr key={row.key} className="ars-month-group-row">
+                      <td colSpan={isSuperadmin && activeWorkflowTab !== 'removed' ? 9 : 8}>
+                        {row.label}
+                      </td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td colSpan={isSuperadmin && activeWorkflowTab !== 'removed' ? 9 : 8}>
+                      {renderEmptyState(false)}
+                    </td>
+                  </tr>
+                </>
               ) : (
                 (effectiveWorkflowTab === 'completed'
                   ? completedGroupedRows
@@ -3543,7 +3553,14 @@ export default function AdminEnquiriesPage() {
         {/* 4. Mobile Enquiries Cards (< 900px) */}
         <div className="mobile-products-cards-list mobile-enquiries-cards">
           {totalFilteredRecords === 0 ? (
-            renderEmptyState(true)
+            <>
+              {effectiveWorkflowTab === 'completed' && completedGroupedRows.map((row) => (
+                <div key={row.key} className="ars-month-group-heading">
+                  {row.label}
+                </div>
+              ))}
+              {renderEmptyState(true)}
+            </>
           ) : (
             (effectiveWorkflowTab === 'completed'
               ? completedGroupedRows

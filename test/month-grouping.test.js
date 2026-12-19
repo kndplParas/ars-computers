@@ -283,3 +283,98 @@ test('Enquiries Completed tab handles newly completed, reopened, search/filter, 
     ['MARCH 2026 (1 Enquiry)', 'e-mar-1', 'FEBRUARY 2026 (1 Enquiry)', 'e-feb']
   )
 })
+
+test('Phase 44: current IST month heading shows (0 Enquiries) when empty or only historical records exist, and excludes inconsistent in_progress records', () => {
+  // 1. Production-observed inconsistent record (in_progress + stale completion_approved_at) is excluded
+  const inconsistent = {
+    id: 'inconsistent-1',
+    status: 'in_progress',
+    previous_status: 'in_progress',
+    completion_approved_at: '2026-12-10T10:00:00Z'
+  }
+  assert.equal(getEnquiryCompletionDate(inconsistent), null)
+
+  // 2. Missing completion_approved_at must NEVER fall back to created_at, archived_at, or service_completed_at
+  assert.equal(
+    getEnquiryCompletionDate({
+      id: 'no-approval',
+      status: 'completed',
+      is_archived: true,
+      created_at: '2026-12-01T00:00:00Z',
+      archived_at: '2026-12-05T00:00:00Z',
+      service_completed_at: '2026-12-04T00:00:00Z',
+      completion_approved_at: null
+    }),
+    null
+  )
+
+  // 3. Zero completed records at all still displays current IST month (0 Enquiries)
+  const emptyRows = buildMonthGroupedRows([], {
+    allMatchingRecords: [],
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    alwaysIncludeCurrentMonth: true,
+    currentDate: new Date('2026-12-19T10:00:00Z')
+  })
+  assert.deepEqual(
+    emptyRows.map((r) => r.label),
+    ['DECEMBER 2026 (0 Enquiries)']
+  )
+
+  // 4. Historical completed records (Oct 2026) appear underneath DECEMBER 2026 (0 Enquiries)
+  const historicalOnly = sortRecordsByCompletionDesc(
+    [
+      { id: 'oct-1', status: 'completed', is_archived: true, completion_approved_at: '2026-10-10T10:00:00Z' },
+      { id: 'oct-2', status: 'completed', is_archived: true, completion_approved_at: '2026-10-20T10:00:00Z' }
+    ],
+    getEnquiryCompletionDate
+  )
+  const withZeroCurrent = buildMonthGroupedRows(historicalOnly, {
+    allMatchingRecords: historicalOnly,
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    alwaysIncludeCurrentMonth: true,
+    currentDate: new Date('2026-12-19T10:00:00Z')
+  })
+  assert.deepEqual(
+    withZeroCurrent.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['DECEMBER 2026 (0 Enquiries)', 'OCTOBER 2026 (2 Enquiries)', 'oct-2', 'oct-1']
+  )
+
+  // 5. First completion in current month transitions DECEMBER 2026 from (0 Enquiries) to (1 Enquiry) without duplicate heading
+  const withFirstDec = sortRecordsByCompletionDesc(
+    [
+      ...historicalOnly,
+      { id: 'dec-1', status: 'completed', is_archived: true, completion_approved_at: '2026-12-19T09:00:00Z' }
+    ],
+    getEnquiryCompletionDate
+  )
+  const decRows = buildMonthGroupedRows(withFirstDec, {
+    allMatchingRecords: withFirstDec,
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    alwaysIncludeCurrentMonth: true,
+    currentDate: new Date('2026-12-19T10:00:00Z')
+  })
+  assert.deepEqual(
+    decRows.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['DECEMBER 2026 (1 Enquiry)', 'dec-1', 'OCTOBER 2026 (2 Enquiries)', 'oct-2', 'oct-1']
+  )
+
+  // 6. Year boundary: at 2027-01-01 00:10 IST (2026-12-31T18:40:00Z), JANUARY 2027 (0 Enquiries) appears above DECEMBER 2026
+  const janBoundary = buildMonthGroupedRows(withFirstDec, {
+    allMatchingRecords: withFirstDec,
+    getDateFn: getEnquiryCompletionDate,
+    nounSingular: 'Enquiry',
+    nounPlural: 'Enquiries',
+    alwaysIncludeCurrentMonth: true,
+    currentDate: new Date('2026-12-31T18:40:00Z')
+  })
+  assert.deepEqual(
+    janBoundary.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
+    ['JANUARY 2027 (0 Enquiries)', 'DECEMBER 2026 (1 Enquiry)', 'dec-1', 'OCTOBER 2026 (2 Enquiries)', 'oct-2', 'oct-1']
+  )
+})
