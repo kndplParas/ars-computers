@@ -3635,6 +3635,21 @@ export default function AdminEnquiriesPage() {
                       <span className="status-indicator-dot" style={{ background: statusMeta.color }}></span>
                       {statusMeta.label}
                     </span>
+                    {enq.is_archived && enq.status !== 'completed' && (
+                      <span
+                        style={{
+                          fontSize: '0.68rem',
+                          fontWeight: 600,
+                          color: '#475569',
+                          background: '#f1f5f9',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '4px',
+                          padding: '1px 6px'
+                        }}
+                      >
+                        📦 Archived
+                      </span>
+                    )}
                   </div>
 
                   {isInBin && (

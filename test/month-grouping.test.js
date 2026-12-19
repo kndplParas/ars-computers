@@ -380,35 +380,45 @@ test('Phase 44: current IST month heading shows (0 Enquiries) when empty or only
   )
 })
 
-test('Phase 48: Completed badge count equals filtered completed records and sum of month counts across all 6 production categories', () => {
+test('Phase 51: Completed tab & badge include all 51 archived/completed records, use archived_at for archived non-completed, and exclude stale/bin/removed', () => {
   const dataset = [
-    // 3 genuinely completed enquiries (including archived & non-archived, plus normalized status)
-    { id: 'c1', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-28T16:30:00Z' },
-    { id: 'c2', status: ' COMPLETED ', is_archived: false, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-15T12:00:00Z' },
-    { id: 'c3', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-05T10:00:00Z' },
-    // 44 archived 'new' records
-    ...Array.from({ length: 44 }, (_, i) => ({
-      id: `arch-new-${i}`,
+    // 3 archived genuinely completed enquiries (uses completion_approved_at even if archived_at differs)
+    { id: 'c1', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-28T16:30:00Z', archived_at: '2026-11-01T10:00:00Z' },
+    { id: 'c2', status: ' COMPLETED ', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-15T12:00:00Z', archived_at: '2026-10-15T12:05:00Z' },
+    { id: 'c3', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-05T10:00:00Z', archived_at: '2026-10-05T10:05:00Z' },
+    // 44 archived 'new' records (20 in Nov, 24 in Oct) -> grouped by archived_at
+    ...Array.from({ length: 20 }, (_, i) => ({
+      id: `arch-new-nov-${i}`,
       status: 'new',
       is_archived: true,
       is_removed: false,
       is_in_bin: false,
+      created_at: '2026-09-01T00:00:00Z',
+      archived_at: `2026-11-${String(1 + i).padStart(2, '0')}T10:00:00Z`,
       completion_approved_at: null
     })),
-    // 2 archived 'in_progress' records
-    { id: 'arch-ip-1', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
-    { id: 'arch-ip-2', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
-    // 2 archived 'quoted' records
-    { id: 'arch-q-1', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
-    { id: 'arch-q-2', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null },
-    // 1 non-archived 'in_progress' record with stale completion_approved_at
+    ...Array.from({ length: 24 }, (_, i) => ({
+      id: `arch-new-oct-${i}`,
+      status: 'new',
+      is_archived: true,
+      is_removed: false,
+      is_in_bin: false,
+      created_at: '2026-08-01T00:00:00Z',
+      archived_at: `2026-10-${String(1 + i).padStart(2, '0')}T09:00:00Z`,
+      completion_approved_at: null
+    })),
+    // 2 archived 'in_progress' records (Nov) -> grouped by archived_at
+    { id: 'arch-ip-1', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, archived_at: '2026-11-25T10:00:00Z', completion_approved_at: null },
+    { id: 'arch-ip-2', status: 'in_progress', is_archived: true, is_removed: false, is_in_bin: false, archived_at: '2026-11-24T10:00:00Z', completion_approved_at: null },
+    // 2 archived 'quoted' records (1 Oct, 1 missing archived_at -> unscheduled without falling back to created_at)
+    { id: 'arch-q-1', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, created_at: '2026-09-01T00:00:00Z', archived_at: '2026-10-29T10:00:00Z', completion_approved_at: null },
+    { id: 'arch-q-nodate', status: 'quoted', is_archived: true, is_removed: false, is_in_bin: false, created_at: '2026-09-01T00:00:00Z', archived_at: null, completion_approved_at: null },
+    // 1 non-archived 'in_progress' record with stale completion_approved_at -> MUST BE EXCLUDED
     { id: 'stale-ip', status: 'in_progress', previous_status: 'in_progress', is_archived: false, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-30T10:00:00Z' },
-    // Extra boundary exclusions: closed, rejected, binned, removed, missing approval date
-    { id: 'closed-1', status: 'closed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
-    { id: 'rej-1', status: 'rejected', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
+    // Excluded Bin and Removed records (even if is_archived: true)
     { id: 'bin-1', status: 'completed', is_archived: true, is_removed: false, is_in_bin: true, completion_approved_at: '2026-10-29T10:00:00Z' },
-    { id: 'rem-1', status: 'completed', is_archived: true, is_removed: true, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' },
-    { id: 'no-date', status: 'completed', is_archived: true, is_removed: false, is_in_bin: false, completion_approved_at: null }
+    { id: 'bin-2', status: 'in_bin', is_archived: true, is_removed: false, is_in_bin: false, archived_at: '2026-10-29T10:00:00Z' },
+    { id: 'rem-1', status: 'completed', is_archived: true, is_removed: true, is_in_bin: false, completion_approved_at: '2026-10-29T10:00:00Z' }
   ]
 
   const badgeCount = dataset.filter((e) => isEligibleCompletedEnquiry(e)).length
@@ -421,23 +431,32 @@ test('Phase 48: Completed badge count equals filtered completed records and sum 
     getDateFn: getEnquiryCompletionDate,
     nounSingular: 'Enquiry',
     nounPlural: 'Enquiries',
+    unscheduledLabel: 'ARCHIVED / CLOSED / MISSING COMPLETION DATE',
     alwaysIncludeCurrentMonth: true,
     currentDate: new Date('2026-12-19T10:00:00Z')
   })
 
-  const sumOfMonthCounts = grouped
-    .filter((r) => r.type === 'heading')
-    .reduce((acc, h) => acc + h.count, 0)
+  const headings = grouped.filter((r) => r.type === 'heading')
+  const sumOfMonthCounts = headings.reduce((acc, h) => acc + h.count, 0)
 
-  assert.equal(badgeCount, 3)
-  assert.equal(filteredCompleted.length, 3)
-  assert.equal(sumOfMonthCounts, 3)
-  assert.equal(badgeCount, filteredCompleted.length)
-  assert.equal(badgeCount, sumOfMonthCounts)
+  assert.equal(badgeCount, 51)
+  assert.equal(filteredCompleted.length, 51)
+  assert.equal(sumOfMonthCounts, 51)
   assert.deepEqual(
-    grouped.map((r) => (r.type === 'heading' ? r.label : r.item.id)),
-    ['DECEMBER 2026 (0 Enquiries)', 'OCTOBER 2026 (3 Enquiries)', 'c1', 'c2', 'c3']
+    headings.map((h) => h.label),
+    [
+      'DECEMBER 2026 (0 Enquiries)',
+      'NOVEMBER 2026 (22 Enquiries)',
+      'OCTOBER 2026 (28 Enquiries)',
+      'ARCHIVED / CLOSED / MISSING COMPLETION DATE (1)'
+    ]
   )
+  // c1 uses completion_approved_at (Oct 28), NOT archived_at (Nov 1)
+  assert.equal(getEnquiryCompletionDate(dataset[0]), '2026-10-28T16:30:00Z')
+  // arch-q-nodate never falls back to created_at
+  assert.equal(getEnquiryCompletionDate(dataset.find((d) => d.id === 'arch-q-nodate')), null)
+  // stale non-archived in_progress is excluded
+  assert.equal(isEligibleCompletedEnquiry(dataset.find((d) => d.id === 'stale-ip')), false)
 
   // Verify AdminEnquiriesPage uses isEligibleCompletedEnquiry for both badge and filter
   const pageSrc = fs.readFileSync(

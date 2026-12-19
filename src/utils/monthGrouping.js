@@ -67,29 +67,48 @@ export function getISTYearMonth(dateInput) {
 }
 
 /**
- * Authoritative completion date for a genuinely completed enquiry.
- * Eligible only when normalized status === 'completed', not removed/in-bin,
- * and completion_approved_at is a valid timestamp (regardless of is_archived).
- * Never uses created_at, archived_at, service_completed_at, or completed_at.
+ * Authoritative grouping date for Completed tab enquiries:
+ * - Genuinely completed enquiries (`status === 'completed'`): uses `completion_approved_at`.
+ * - Archived non-completed enquiries (`is_archived === true`): uses `archived_at`.
+ * Never uses `created_at` as a fallback. Excludes removed and Bin records.
  */
 export function getEnquiryCompletionDate(enquiry) {
   if (!enquiry || typeof enquiry !== 'object') return null
-  if (enquiry.is_removed === true || enquiry.is_in_bin === true) return null
   const normalizedStatus = String(enquiry.status || '').toLowerCase().trim()
-  if (normalizedStatus !== 'completed') return null
-  if (!enquiry.completion_approved_at) return null
+  if (enquiry.is_removed === true || enquiry.is_in_bin === true || normalizedStatus === 'in_bin') return null
 
-  const parsed = getISTYearMonth(enquiry.completion_approved_at)
-  return parsed ? enquiry.completion_approved_at : null
+  if (normalizedStatus === 'completed') {
+    if (!enquiry.completion_approved_at) return null
+    const parsed = getISTYearMonth(enquiry.completion_approved_at)
+    return parsed ? enquiry.completion_approved_at : null
+  }
+
+  if (enquiry.is_archived === true) {
+    if (!enquiry.archived_at) return null
+    const parsed = getISTYearMonth(enquiry.archived_at)
+    return parsed ? enquiry.archived_at : null
+  }
+
+  return null
 }
 
 /**
- * Single shared eligibility predicate for genuinely completed enquiries.
- * Used identically by Completed tab badge, Completed tab filter, month grouping,
- * and completed totals.
+ * Single shared eligibility predicate for the Enquiries Completed tab & badge.
+ * Includes each unique enquiry when:
+ * - `is_archived === true`, OR
+ * - `status === 'completed'` with a valid `completion_approved_at`.
+ * Always excludes removed and Bin records, and excludes non-archived
+ * non-completed records even if they carry a stale `completion_approved_at`.
  */
 export function isEligibleCompletedEnquiry(enquiry) {
-  return getEnquiryCompletionDate(enquiry) !== null
+  if (!enquiry || typeof enquiry !== 'object') return false
+  const normalizedStatus = String(enquiry.status || '').toLowerCase().trim()
+  if (enquiry.is_removed === true || enquiry.is_in_bin === true || normalizedStatus === 'in_bin') return false
+  if (enquiry.is_archived === true) return true
+  if (normalizedStatus === 'completed') {
+    return getISTYearMonth(enquiry.completion_approved_at) !== null
+  }
+  return false
 }
 
 /**
